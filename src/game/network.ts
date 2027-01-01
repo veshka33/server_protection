@@ -3,8 +3,17 @@ import { NetEvent } from './types';
 
 export type RealtimeMode = 'online' | 'local';
 
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+declare const __NETWAR_SUPABASE_URL__: string;
+declare const __NETWAR_SUPABASE_KEY__: string;
+
+const SUPABASE_URL =
+  (typeof __NETWAR_SUPABASE_URL__ !== 'undefined' ? __NETWAR_SUPABASE_URL__ : '') ||
+  (import.meta.env.VITE_SUPABASE_URL as string | undefined) ||
+  '';
+const SUPABASE_ANON_KEY =
+  (typeof __NETWAR_SUPABASE_KEY__ !== 'undefined' ? __NETWAR_SUPABASE_KEY__ : '') ||
+  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) ||
+  '';
 
 export function isSupabaseConfigured(): boolean {
   return Boolean(
