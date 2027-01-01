@@ -113,7 +113,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
             onPickPlacing(null);
             onSetTool('delete');
           }}
-          title="Удалить свой узел (+50% $)"
+          title="Удалить узел (+50% $) или отсоединить кабель"
         >
           <Trash2 size={16} />
         </button>

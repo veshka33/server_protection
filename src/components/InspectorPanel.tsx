@@ -2,16 +2,19 @@ import React from 'react';
 import { Ban, Power, RefreshCw, ShieldCheck, Trash2, Wrench, X, Zap } from 'lucide-react';
 import { ATTACK_SPECS, NODE_BLUEPRINTS } from '../game/constants';
 import { FALLBACK_SVG_URLS, getLoadedIcon } from '../game/icons';
-import { AttackType, DefenseType, NetNode, PlayerAS } from '../game/types';
+import { AttackType, DefenseType, NetLink, NetNode, PlayerAS } from '../game/types';
 
 interface InspectorPanelProps {
   node: NetNode;
   owner: PlayerAS | null;
   me: PlayerAS | null;
+  links: NetLink[];
+  allNodes: Record<string, NetNode>;
   onClose: () => void;
   onAttack: (nodeId: string, type: AttackType) => void;
   onDefend: (nodeId: string, action: DefenseType) => void;
   onDelete: (nodeId: string) => void;
+  onDisconnectLink: (linkId: string) => void;
   onToggleBlockAsn: (asn: number) => void;
 }
 
@@ -19,10 +22,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   node,
   owner,
   me,
+  links,
+  allNodes,
   onClose,
   onAttack,
   onDefend,
   onDelete,
+  onDisconnectLink,
   onToggleBlockAsn,
 }) => {
   const bp = NODE_BLUEPRINTS[node.type];
@@ -140,6 +146,33 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </span>
         ))}
       </div>
+
+      {isMine && links.length > 0 && (
+        <div className="link-list">
+          <div className="link-list-title">Подключённые кабели ({links.length})</div>
+          {links.map((l) => {
+            const isSrc = l.sourceId === node.id;
+            const myPort = isSrc ? l.sourcePort : l.targetPort;
+            const remotePort = isSrc ? l.targetPort : l.sourcePort;
+            const remoteNode = allNodes[isSrc ? l.targetId : l.sourceId];
+            return (
+              <div className="link-row" key={l.id}>
+                <span className="link-row-text" title={`${l.kind} (${l.bandwidthMbps} Mbps)`}>
+                  <b>{myPort}</b> ↔ {remoteNode?.label ?? '?'} [{remotePort}]
+                </span>
+                <button
+                  type="button"
+                  className="win-titlebar-btn"
+                  title="Отсоединить кабель"
+                  onClick={() => onDisconnectLink(l.id)}
+                >
+                  ×
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {isMine && (
         <div className="insp-actions">

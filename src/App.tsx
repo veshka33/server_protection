@@ -16,6 +16,7 @@ import {
   applyDefenseAction,
   buildNodeForPlayer,
   createInitialState,
+  deleteLinkSafe,
   deleteNodeSafe,
   getTimeStamp,
   launchAttackPackets,
@@ -189,6 +190,20 @@ export default function App() {
         case 'link_upsert': {
           const l = payload.link as NetLink | undefined;
           if (l) st.links[l.id] = l;
+          break;
+        }
+        case 'link_delete': {
+          const { linkId } = payload as { linkId?: string };
+          if (!linkId) break;
+          const l = st.links[linkId];
+          if (l) {
+            [st.nodes[l.sourceId], st.nodes[l.targetId]].forEach((node) => {
+              node?.interfaces.forEach((iface) => {
+                if (iface.connectedLinkId === linkId) iface.connectedLinkId = null;
+              });
+            });
+            delete st.links[linkId];
+          }
           break;
         }
         case 'attack_launch': {
@@ -433,6 +448,40 @@ export default function App() {
     [addLog]
   );
 
+  const handleDeleteLink = useCallback(
+    (linkId: string) => {
+      const st = stateRef.current;
+      const res = deleteLinkSafe(st, localIdRef.current, linkId);
+      if (!res.ok || !res.link) {
+        addLog('warn', res.error ?? 'Нельзя отсоединить этот кабель.');
+        return;
+      }
+      sfx.click();
+      addLog(
+        'system',
+        `Кабель отсоединён: ${res.sourceLabel ?? res.link.sourceId}[${res.link.sourcePort}] ✕ ${res.targetLabel ?? res.link.targetId}[${res.link.targetPort}]`
+      );
+      transportRef.current?.send('link_delete', { linkId });
+      setHudTick((t) => t + 1);
+    },
+    [addLog]
+  );
+
+  const handleDisconnectNodes = useCallback(
+    (idA: string, idB: string) => {
+      const st = stateRef.current;
+      const link = Object.values(st.links).find(
+        (l) => (l.sourceId === idA && l.targetId === idB) || (l.sourceId === idB && l.targetId === idA)
+      );
+      if (!link) {
+        addLog('warn', 'Между этими узлами нет кабеля.');
+        return;
+      }
+      handleDeleteLink(link.id);
+    },
+    [addLog, handleDeleteLink]
+  );
+
   const handleNodeMoveEnd = useCallback((nodeId: string, x: number, y: number) => {
     recomputePlayerStats(stateRef.current, localIdRef.current);
     transportRef.current?.send('node_move', { nodeId, x, y });
@@ -481,12 +530,13 @@ export default function App() {
         applyDefense: handleDefend,
         buyNode: (t) => handlePlaceNode(t),
         connectNodes: handleConnectNodes,
+        disconnectNodes: handleDisconnectNodes,
         toggleBlockAsn: handleToggleBlockAsn,
         addLog,
         clearLogs: () => setLogs([]),
       });
     },
-    [addLog, focusNode, handleAttack, handleConnectNodes, handleDefend, handlePlaceNode, handleToggleBlockAsn]
+    [addLog, focusNode, handleAttack, handleConnectNodes, handleDisconnectNodes, handleDefend, handlePlaceNode, handleToggleBlockAsn]
   );
 
   // Global keyboard shortcuts
@@ -534,7 +584,7 @@ export default function App() {
     : toolMode === 'attack'
     ? `Режим быстрой атаки: кликните по вражескому серверу (DDoS) • Esc — отмена`
     : toolMode === 'delete'
-    ? `Режим удаления: кликните по своему узлу (+50% $) • Esc — отмена`
+    ? `Режим удаления: кликните по своему узлу (+50% $) или по кабелю • Esc — отмена`
     : null;
 
   return (
@@ -554,6 +604,7 @@ export default function App() {
         onCableClick={handleCableClick}
         onAttackClick={handleQuickAttackClick}
         onDeleteClick={handleDeleteNode}
+        onDeleteLink={handleDeleteLink}
       />
 
       {joined && (
@@ -625,10 +676,15 @@ export default function App() {
               node={selectedNode}
               owner={selectedOwner}
               me={me}
+              links={Object.values(st.links).filter(
+                (l) => l.sourceId === selectedNode.id || l.targetId === selectedNode.id
+              )}
+              allNodes={st.nodes}
               onClose={() => setSelectedNodeId(null)}
               onAttack={handleAttack}
               onDefend={handleDefend}
               onDelete={handleDeleteNode}
+              onDisconnectLink={handleDeleteLink}
               onToggleBlockAsn={handleToggleBlockAsn}
             />
           )}

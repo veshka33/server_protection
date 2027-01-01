@@ -409,6 +409,55 @@ export function deleteNodeSafe(
   return { ok: true, deletedLinkIds };
 }
 
+export function deleteLinkSafe(
+  state: GameSnapshot,
+  playerId: string,
+  linkId: string
+): { ok: boolean; error?: string; link?: NetLink; sourceLabel?: string; targetLabel?: string } {
+  const link = state.links[linkId];
+  if (!link) return { ok: false, error: 'Кабель не найден.' };
+  const a = state.nodes[link.sourceId];
+  const b = state.nodes[link.targetId];
+  if (link.kind === 'backbone' || (a?.ownerId === 'isp' && b?.ownerId === 'isp')) {
+    return { ok: false, error: 'Нельзя отсоединить магистральный кабель ISP-CORE.' };
+  }
+  const canDelete = link.ownerId === playerId || a?.ownerId === playerId || b?.ownerId === playerId;
+  if (!canDelete) {
+    return { ok: false, error: 'Можно отсоединять только свои кабели.' };
+  }
+
+  if (a) {
+    a.interfaces.forEach((iface) => {
+      if (iface.connectedLinkId === linkId) iface.connectedLinkId = null;
+    });
+  }
+  if (b) {
+    b.interfaces.forEach((iface) => {
+      if (iface.connectedLinkId === linkId) iface.connectedLinkId = null;
+    });
+  }
+  delete state.links[linkId];
+
+  // Drop packets currently traversing the severed link
+  state.packets = state.packets.filter((pkt) => {
+    for (let i = 0; i < pkt.route.length - 1; i++) {
+      const u = pkt.route[i];
+      const v = pkt.route[i + 1];
+      if ((u === link.sourceId && v === link.targetId) || (u === link.targetId && v === link.sourceId)) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  if (a && b) {
+    addRipple(state, (a.x + b.x) / 2, (a.y + b.y) / 2, '#cc0000', 34);
+    addFloatingText(state, (a.x + b.x) / 2, (a.y + b.y) / 2, 'UNLINKED', '#cc0000');
+  }
+  recomputePlayerStats(state, playerId);
+  return { ok: true, link, sourceLabel: a?.label, targetLabel: b?.label };
+}
+
 export function resolvePacketArrival(
   state: GameSnapshot,
   pkt: Packet,

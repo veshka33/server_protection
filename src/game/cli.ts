@@ -11,6 +11,7 @@ export interface CliCallbacks {
   applyDefense: (nodeId: string, action: DefenseType) => void;
   buyNode: (type: NodeType) => void;
   connectNodes: (idA: string, idB: string) => void;
+  disconnectNodes: (idA: string, idB: string) => void;
   toggleBlockAsn: (asn: number) => void;
   addLog: (level: LogEntry['level'], text: string) => void;
   clearLogs: () => void;
@@ -111,6 +112,7 @@ export function executeCliCommand(raw: string, cb: CliCallbacks): void {
     cb.addLog('info', '  ddos|sqli|exploit|brute|hijack <target> — запустить атаку по кабелям');
     cb.addLog('info', '  buy <router|sw|fw|web|db|dns|rack|lb|ids|hpot|vpn|bot> — купить узел');
     cb.addLog('info', '  connect <nodeA> <nodeB>       — соединить два узла кабелем');
+    cb.addLog('info', '  disconnect <nodeA> <nodeB>    — отсоединить кабель между узлами');
     cb.addLog('info', '  patch|scrub|repair|shutdown [node] — защита/ремонт/изоляция узла');
     cb.addLog('info', '  iptables drop <ASN>           — блокировать/разблокировать трафик от ASN');
     cb.addLog('info', '  goto <node|nick>              — сфокусировать камеру на узле');
@@ -218,6 +220,17 @@ export function executeCliCommand(raw: string, cb: CliCallbacks): void {
     return;
   }
 
+  if (cmd === 'disconnect' || cmd === 'unlink') {
+    const a = findNode(state, args[0] ?? '', pid);
+    const b = findNode(state, args[1] ?? '', pid);
+    if (!a || !b) {
+      cb.addLog('warn', 'Использование: disconnect <nodeA> <nodeB>');
+      return;
+    }
+    cb.disconnectNodes(a.id, b.id);
+    return;
+  }
+
   if (cmd === 'nmap' || cmd === 'scan' || cmd === 'ddos' || cmd === 'sqli' || cmd === 'exploit' || cmd === 'brute' || cmd === 'hijack') {
     const type: AttackType = cmd === 'nmap' ? 'scan' : (cmd as AttackType);
     const target = args[0] ? findNode(state, args.join(' '), undefined) : selectedId ? state.nodes[selectedId] : null;
@@ -292,6 +305,8 @@ export const CLI_AUTOCOMPLETE_COMMANDS = [
   'hijack',
   'buy',
   'connect',
+  'disconnect',
+  'unlink',
   'patch',
   'scrub',
   'repair',

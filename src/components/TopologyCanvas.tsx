@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { NODE_BLUEPRINTS } from '../game/constants';
 import { getLoadedIcon, getPacketFileImage } from '../game/icons';
-import { GameSnapshot, NetNode, NodeType, ToolMode } from '../game/types';
+import { GameSnapshot, NetLink, NetNode, NodeType, ToolMode } from '../game/types';
 
 export interface Camera {
   x: number;
@@ -24,6 +24,7 @@ interface TopologyCanvasProps {
   onCableClick: (nodeId: string) => void;
   onAttackClick: (nodeId: string) => void;
   onDeleteClick: (nodeId: string) => void;
+  onDeleteLink: (linkId: string) => void;
 }
 
 function getNodeVisualSize(type: NodeType): { w: number; h: number } {
@@ -49,9 +50,11 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
   onCableClick,
   onAttackClick,
   onDeleteClick,
+  onDeleteLink,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const hoverNodeIdRef = useRef<string | null>(null);
+  const hoverLinkIdRef = useRef<string | null>(null);
   const dragRef = useRef<{
     kind: 'none' | 'pan' | 'node';
     startX: number;
@@ -110,6 +113,37 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
         }
       }
       return null;
+    };
+
+    const hitTestLink = (wx: number, wy: number): NetLink | null => {
+      const state = stateRef.current;
+      const myId = propsRef.current.localPlayerId;
+      const threshold = Math.max(7, Math.min(18, 9 / cameraRef.current.zoom));
+      let best: NetLink | null = null;
+      let bestDist = threshold;
+
+      for (const l of Object.values(state.links)) {
+        const a = state.nodes[l.sourceId];
+        const b = state.nodes[l.targetId];
+        if (!a || !b) continue;
+        if (l.kind === 'backbone' || (a.ownerId === 'isp' && b.ownerId === 'isp')) continue;
+        const isMine = l.ownerId === myId || a.ownerId === myId || b.ownerId === myId;
+        if (!isMine) continue;
+
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const lenSq = dx * dx + dy * dy;
+        if (lenSq < 1) continue;
+        const t = Math.max(0, Math.min(1, ((wx - a.x) * dx + (wy - a.y) * dy) / lenSq));
+        const px = a.x + t * dx;
+        const py = a.y + t * dy;
+        const dist = Math.hypot(wx - px, wy - py);
+        if (dist <= bestDist) {
+          bestDist = dist;
+          best = l;
+        }
+      }
+      return best;
     };
 
     const drawGrid = (w: number, h: number) => {
@@ -264,6 +298,13 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
         if (down) {
           color = '#9ca3af';
           dashed = [4, 5];
+        }
+
+        const isHoverDelete = propsRef.current.toolMode === 'delete' && hoverLinkIdRef.current === l.id;
+        if (isHoverDelete) {
+          color = '#cc0000';
+          width = 4.2;
+          dashed = [6, 4];
         }
 
         ctx.save();
@@ -740,6 +781,13 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
           };
           return;
         }
+      } else if (mode === 'delete') {
+        const hitLink = hitTestLink(wpt.x, wpt.y);
+        if (hitLink) {
+          onDeleteLink(hitLink.id);
+          hoverLinkIdRef.current = null;
+          return;
+        }
       }
 
       // Pan background
@@ -779,6 +827,8 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
       } else {
         const hit = hitTestNode(wpt.x, wpt.y);
         hoverNodeIdRef.current = hit ? hit.id : null;
+        const hitLink = !hit && propsRef.current.toolMode === 'delete' ? hitTestLink(wpt.x, wpt.y) : null;
+        hoverLinkIdRef.current = hitLink ? hitLink.id : null;
         canvas.style.cursor = propsRef.current.placingType
           ? 'copy'
           : hit
@@ -789,6 +839,8 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
             : propsRef.current.toolMode === 'delete'
             ? 'not-allowed'
             : 'pointer'
+          : hitLink
+          ? 'not-allowed'
           : 'grab';
       }
     };
@@ -867,7 +919,7 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
       canvas.removeEventListener('wheel', onWheel);
       canvas.removeEventListener('contextmenu', onCtx);
     };
-  }, [stateRef, cameraRef, onSelectNode, onNodeMoveEnd, onPlaceNode, onCableClick, onAttackClick, onDeleteClick]);
+  }, [stateRef, cameraRef, onSelectNode, onNodeMoveEnd, onPlaceNode, onCableClick, onAttackClick, onDeleteClick, onDeleteLink]);
 
   return (
     <div className="canvas-stage">
