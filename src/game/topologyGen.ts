@@ -126,38 +126,32 @@ export function createBackbone(): { nodes: NetNode[]; links: NetLink[] } {
 }
 
 export function pickSectorPosition(existingPlayers: PlayerAS[]): { angle: number; x: number; y: number } {
-  const count = existingPlayers.length;
-  // Place players on expanding concentric rings so nobody overlaps even with 50+ players
+  // Deterministic non-overlapping ring slots with minimum Euclidean spacing
+  const minSpacing = 520;
   const ringCapacity = [6, 12, 18, 24, 30];
-  let idx = count;
-  let ring = 0;
-  while (ring < ringCapacity.length - 1 && idx >= ringCapacity[ring]) {
-    idx -= ringCapacity[ring];
-    ring++;
-  }
-  const cap = ringCapacity[ring] ?? 30;
-  const usedAngles = existingPlayers.map((p) => p.sectorAngle);
-  let bestAngle = (idx / cap) * Math.PI * 2 + ring * 0.25;
 
-  // Find least crowded angle on this ring
-  let maxGap = -1;
-  for (let i = 0; i < cap * 2; i++) {
-    const cand = (i / (cap * 2)) * Math.PI * 2 + ring * 0.25;
-    let minDiff = Math.PI * 2;
-    for (const a of usedAngles) {
-      const d = Math.abs(Math.atan2(Math.sin(cand - a), Math.cos(cand - a)));
-      if (d < minDiff) minDiff = d;
-    }
-    if (minDiff > maxGap) {
-      maxGap = minDiff;
-      bestAngle = cand;
+  for (let ring = 0; ring < ringCapacity.length; ring++) {
+    const cap = ringCapacity[ring];
+    const radius = PLAYER_RING_RADIUS + ring * PLAYER_RING_SPACING;
+    const phase = ring * (Math.PI / cap);
+
+    for (let i = 0; i < cap; i++) {
+      const angle = (i / cap) * Math.PI * 2 + phase;
+      const x = Math.cos(angle) * radius;
+      const y = Math.sin(angle) * radius;
+      const overlaps = existingPlayers.some((p) => Math.hypot(p.zoneCenter.x - x, p.zoneCenter.y - y) < minSpacing);
+      if (!overlaps) {
+        return { angle, x, y };
+      }
     }
   }
-  const radius = PLAYER_RING_RADIUS + ring * PLAYER_RING_SPACING;
+
+  const fallbackAngle = Math.random() * Math.PI * 2;
+  const fallbackRadius = PLAYER_RING_RADIUS + ringCapacity.length * PLAYER_RING_SPACING;
   return {
-    angle: bestAngle,
-    x: Math.cos(bestAngle) * radius,
-    y: Math.sin(bestAngle) * radius,
+    angle: fallbackAngle,
+    x: Math.cos(fallbackAngle) * fallbackRadius,
+    y: Math.sin(fallbackAngle) * fallbackRadius,
   };
 }
 

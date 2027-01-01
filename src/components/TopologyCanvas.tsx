@@ -342,6 +342,7 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
           ctx.beginPath();
           ctx.arc(x, y, 2.7, 0, Math.PI * 2);
           ctx.fill();
+          ctx.restore();
         } else {
           ctx.shadowColor = p.color;
           ctx.shadowBlur = 12;
@@ -372,7 +373,6 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
             ctx.restore();
           }
         }
-        ctx.restore();
       }
     };
 

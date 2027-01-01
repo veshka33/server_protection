@@ -428,8 +428,8 @@ export const ROOM_OPTIONS = [
 ];
 
 export const WORLD_BACKBONE_RADIUS = 190;
-export const PLAYER_RING_RADIUS = 620;
-export const PLAYER_RING_SPACING = 540;
+export const PLAYER_RING_RADIUS = 720;
+export const PLAYER_RING_SPACING = 560;
 export const STARTING_CREDITS = 320;
 export const MAX_BOTS_LOCAL = 6;
 export const MAX_BOTS_ONLINE = 3;
