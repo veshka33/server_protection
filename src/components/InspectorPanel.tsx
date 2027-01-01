@@ -1,8 +1,8 @@
 import React from 'react';
-import { Ban, Power, RefreshCw, ShieldCheck, Trash2, Wrench, X, Zap } from 'lucide-react';
 import { ATTACK_SPECS, NODE_BLUEPRINTS } from '../game/constants';
 import { FALLBACK_SVG_URLS, getLoadedIcon } from '../game/icons';
 import { AttackType, DefenseType, NetLink, NetNode, PlayerAS } from '../game/types';
+import { RetroIcon } from './RetroIcon';
 
 interface InspectorPanelProps {
   node: NetNode;
@@ -182,7 +182,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             onClick={() => onDefend(node.id, 'patch')}
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <ShieldCheck size={12} color="#34d399" /> Patch v{Math.min(3, node.patchLevel + 1)}
+              <RetroIcon name="shield" size={14} /> Patch v{Math.min(3, node.patchLevel + 1)}
             </span>
             <small>{node.patchLevel >= 3 ? 'MAX' : `$${patchCost} • -exploit dmg`}</small>
           </button>
@@ -193,7 +193,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             onClick={() => onDefend(node.id, 'scrub')}
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <RefreshCw size={12} color="#22d3ee" /> DDoS Scrub
+              <RetroIcon name="scrub" size={14} /> DDoS Scrub
             </span>
             <small>$45 • очистить флуд</small>
           </button>
@@ -204,7 +204,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             onClick={() => onDefend(node.id, 'repair')}
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <Wrench size={12} color="#34d399" /> Repair
+              <RetroIcon name="wrench" size={14} /> Repair
             </span>
             <small>$40 • +50% HP/SHD</small>
           </button>
@@ -215,14 +215,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             onClick={() => onDefend(node.id, 'firewall-boost')}
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <Zap size={12} color="#f97316" /> Arm ACL
+              <RetroIcon name="lightning" size={14} /> Arm ACL
             </span>
             <small>$55 • max shield</small>
           </button>
 
           <button className="action-btn" onClick={() => onDefend(node.id, 'isolate')}>
             <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <Power size={12} color={node.isolated ? '#34d399' : '#fbbf24'} />
+              <RetroIcon name="power" size={14} />
               {node.isolated ? 'Link UP' : 'Shutdown'}
             </span>
             <small>{node.isolated ? 'включить порт' : 'изолировать узел'}</small>
@@ -230,7 +230,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
           <button className="action-btn atk" onClick={() => onDelete(node.id)}>
             <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <Trash2 size={12} color="#f87171" /> Удалить
+              <RetroIcon name="trash" size={14} /> Удалить
             </span>
             <small>возврат +${Math.round(bp.cost * 0.5)}</small>
           </button>
@@ -264,7 +264,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             onClick={() => onToggleBlockAsn(owner.asn)}
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 5, color: ownerBlocked ? '#006600' : '#800080' }}>
-              <Ban size={12} />
+              <RetroIcon name="ban" size={14} />
               {ownerBlocked ? `Снять DROP с AS${owner.asn}` : `iptables DROP AS${owner.asn}`}
             </span>
             <small>режет входящий урон от {owner.nickname} на 75%</small>

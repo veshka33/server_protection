@@ -1,22 +1,8 @@
 import React from 'react';
-import {
-  Cable,
-  Crosshair,
-  Home,
-  Image as ImageIcon,
-  Map as MapIcon,
-  Maximize2,
-  MousePointer2,
-  Plus,
-  Terminal,
-  Trash2,
-  X,
-  ZoomIn,
-  ZoomOut,
-} from 'lucide-react';
 import { NODE_BLUEPRINTS } from '../game/constants';
 import { FALLBACK_SVG_URLS, getLoadedIcon } from '../game/icons';
 import { NodeType, ToolMode } from '../game/types';
+import { RetroIcon } from './RetroIcon';
 
 interface LeftToolbarProps {
   toolMode: ToolMode;
@@ -75,7 +61,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
           onClick={onTogglePalette}
           title="Добавить узел (+)"
         >
-          <Plus size={18} />
+          <RetroIcon name="plus" size={18} />
         </button>
         <button
           className={`tb-btn ${toolMode === 'select' && !placingType ? 'active' : ''}`}
@@ -85,7 +71,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
           }}
           title="Выбор и перетаскивание (Esc)"
         >
-          <MousePointer2 size={17} />
+          <RetroIcon name="cursor" size={18} />
         </button>
         <button
           className={`tb-btn ${toolMode === 'cable' ? 'active' : ''}`}
@@ -95,7 +81,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
           }}
           title="Соединить кабелем (C)"
         >
-          <Cable size={17} />
+          <RetroIcon name="cable" size={18} />
         </button>
         <button
           className={`tb-btn danger ${toolMode === 'attack' ? 'active' : ''}`}
@@ -105,7 +91,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
           }}
           title="Быстрая атака (A)"
         >
-          <Crosshair size={17} />
+          <RetroIcon name="crosshair" size={18} />
         </button>
         <button
           className={`tb-btn danger ${toolMode === 'delete' ? 'active' : ''}`}
@@ -115,22 +101,22 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
           }}
           title="Удалить узел (+50% $) или отсоединить кабель"
         >
-          <Trash2 size={16} />
+          <RetroIcon name="trash" size={18} />
         </button>
 
         <div className="tb-divider" />
 
         <button className="tb-btn" onClick={onZoomIn} title="Приблизить">
-          <ZoomIn size={17} />
+          <RetroIcon name="zoom-in" size={18} />
         </button>
         <button className="tb-btn" onClick={onZoomOut} title="Отдалить">
-          <ZoomOut size={17} />
+          <RetroIcon name="zoom-out" size={18} />
         </button>
         <button className="tb-btn" onClick={onFocusMine} title="Моя сеть (Home)">
-          <Home size={17} />
+          <RetroIcon name="home" size={18} />
         </button>
         <button className="tb-btn" onClick={onFitAll} title="Вся карта">
-          <Maximize2 size={16} />
+          <RetroIcon name="fit" size={18} />
         </button>
 
         <div className="tb-divider" />
@@ -140,17 +126,17 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
           onClick={onToggleMinimap}
           title="Миникарта"
         >
-          <MapIcon size={16} />
+          <RetroIcon name="map" size={18} />
         </button>
         <button
           className={`tb-btn ${terminalOpen ? 'active' : ''}`}
           onClick={onToggleTerminal}
           title="CLI Терминал (~)"
         >
-          <Terminal size={16} />
+          <RetroIcon name="terminal" size={18} />
         </button>
         <button className="tb-btn" onClick={onOpenIcons} title="Список PNG-иконок">
-          <ImageIcon size={16} />
+          <RetroIcon name="images" size={18} />
         </button>
       </aside>
 

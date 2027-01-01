@@ -1,7 +1,7 @@
 import React from 'react';
-import { Activity, DollarSign, Image as ImageIcon, Radio, Shield, Sword, Users, Volume2, VolumeX } from 'lucide-react';
 import { RealtimeMode } from '../game/network';
 import { PlayerAS } from '../game/types';
+import { RetroIcon } from './RetroIcon';
 
 interface TopBarProps {
   me: PlayerAS | null;
@@ -53,18 +53,18 @@ export const TopBar: React.FC<TopBarProps> = ({
       {me && (
         <div className="topbar-center">
           <div className="stat-pill money" title="Кредиты">
-            <DollarSign size={12} />
+            <RetroIcon name="dollar" size={14} />
             {Math.floor(me.credits)}
           </div>
           <div className="stat-pill income" title="Доход в секунду">
-            <Activity size={12} />+{me.incomePerSec}/s
+            <RetroIcon name="activity" size={14} />+{me.incomePerSec}/s
           </div>
           <div className="stat-pill" title="Сила атаки">
-            <Sword size={12} color="#a40000" />
+            <RetroIcon name="sword" size={14} />
             {me.attackPower}
           </div>
           <div className="stat-pill" title="Рейтинг защиты">
-            <Shield size={12} color="#006600" />
+            <RetroIcon name="shield" size={14} />
             {me.defenseRating}
           </div>
         </div>
@@ -79,19 +79,19 @@ export const TopBar: React.FC<TopBarProps> = ({
               : 'Локальная AI-арена'
           }
         >
-          <Radio size={12} />
+          <RetroIcon name="radio" size={14} />
           {mode === 'online' ? `LIVE • ${onlineCount}` : 'AI ARENA'}
         </div>
         <div className="stat-pill" title="Всего сетей (игроки + боты)">
-          <Users size={12} color="#333" />
+          <RetroIcon name="users" size={14} />
           {totalPlayers}
         </div>
         <button className="icon-btn" onClick={onOpenIcons} title="Реестр иконок">
-          <ImageIcon size={13} />
+          <RetroIcon name="images" size={14} />
           <span>Icons</span>
         </button>
         <button className="icon-btn" onClick={onToggleMute} title={muted ? 'Включить звук' : 'Выключить звук'}>
-          {muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+          <RetroIcon name={muted ? 'mute' : 'volume'} size={14} />
         </button>
       </div>
     </header>
