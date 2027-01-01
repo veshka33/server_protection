@@ -157,11 +157,10 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
       {paletteOpen && (
         <div className="build-palette">
           <div className="palette-header">
-            <span>Добавить устройство в сеть</span>
-            <button className="insp-close" onClick={onTogglePalette}>
-              <X size={15} />
-            </button>
+            <span>Add Device — Network Palette</span>
+            <button className="win-titlebar-btn" onClick={onTogglePalette}>×</button>
           </div>
+          <div className="palette-body">
           {GROUPS.map((g) => (
             <div key={g.title} className="palette-group">
               <div className="palette-group-title">{g.title}</div>
@@ -189,6 +188,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
               </div>
             </div>
           ))}
+          </div>
         </div>
       )}
     </>

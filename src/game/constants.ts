@@ -313,7 +313,7 @@ export const ATTACK_SPECS: Record<AttackType, AttackSpec> = {
     shieldDamage: 4,
     ddosSpike: 4,
     stealCredits: 0,
-    color: '#22d3ee',
+    color: '#006688',
     description: 'Раскрывает открытые порты, HP, патч-уровень и топологию врага.',
   },
   ddos: {
@@ -328,7 +328,7 @@ export const ATTACK_SPECS: Record<AttackType, AttackSpec> = {
     shieldDamage: 18,
     ddosSpike: 42,
     stealCredits: 0,
-    color: '#f97316',
+    color: '#cc4400',
     description: 'Заваливает узел трафиком, сбивая доход и перегружая каналы.',
   },
   sqli: {
@@ -343,7 +343,7 @@ export const ATTACK_SPECS: Record<AttackType, AttackSpec> = {
     shieldDamage: 12,
     ddosSpike: 10,
     stealCredits: 65,
-    color: '#facc15',
+    color: '#996600',
     description: 'Бьёт по Web/DB серверам и ворует кредиты напрямую у владельца.',
   },
   exploit: {
@@ -358,7 +358,7 @@ export const ATTACK_SPECS: Record<AttackType, AttackSpec> = {
     shieldDamage: 32,
     ddosSpike: 12,
     stealCredits: 30,
-    color: '#ef4444',
+    color: '#b91c1c',
     description: 'Критический удар по непропатченным узлам. Patch снижает урон!',
   },
   brute: {
@@ -373,7 +373,7 @@ export const ATTACK_SPECS: Record<AttackType, AttackSpec> = {
     shieldDamage: 48,
     ddosSpike: 14,
     stealCredits: 20,
-    color: '#a855f7',
+    color: '#6b21a8',
     description: 'Быстро выбивает щит (Shield) и авторизацию перед основным взломом.',
   },
   hijack: {
@@ -388,22 +388,22 @@ export const ATTACK_SPECS: Record<AttackType, AttackSpec> = {
     shieldDamage: 45,
     ddosSpike: 25,
     stealCredits: 120,
-    color: '#10b981',
+    color: '#006633',
     description: 'Перехват маршрута: при добивании узла приносит огромную награду и захват.',
   },
 };
 
 export const PLAYER_COLORS = [
-  '#38bdf8', // sky
-  '#34d399', // emerald
-  '#f97316', // orange
-  '#a78bfa', // violet
-  '#ec4899', // pink
-  '#facc15', // amber
-  '#22d3ee', // cyan
-  '#fb7185', // rose
-  '#84cc16', // lime
-  '#60a5fa', // blue
+  '#0055cc', // classic win blue
+  '#008040', // forest green
+  '#cc4400', // burnt orange
+  '#6600aa', // royal purple
+  '#b80066', // magenta
+  '#996600', // ochre amber
+  '#007788', // win98 teal
+  '#b22222', // firebrick red
+  '#4d7c0f', // olive green
+  '#1d4ed8', // cobalt
 ];
 
 export const BOT_NAMES = [

@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Terminal } from 'lucide-react';
 import { CLI_AUTOCOMPLETE_COMMANDS } from '../game/cli';
 import { LogEntry } from '../game/types';
 
@@ -71,13 +70,12 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, logs, onTo
           if (!open) setTimeout(() => inputRef.current?.focus(), 60);
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-          <Terminal size={13} color="#34d399" />
-          <span>CLI Console (help • nmap • ddos • exploit • buy • iptables)</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11 }}>C:\&gt;</span>
+          <span>C:\WINNT\system32\cmd.exe — NetWar Console ({logs.length} events)</span>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ color: '#64748b', fontSize: 10 }}>{logs.length} events</span>
-          {open ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+          <span className="win-titlebar-btn">{open ? '_' : '□'}</span>
         </div>
       </div>
 
@@ -93,7 +91,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, logs, onTo
             <div ref={logsEndRef} />
           </div>
           <div className="term-input-row">
-            <span className="term-prompt">root@netwar:~#</span>
+            <span className="term-prompt">C:\NetWar&gt;</span>
             <input
               ref={inputRef}
               className="term-input"
@@ -101,7 +99,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({ open, logs, onTo
               value={value}
               onChange={(e) => setValue(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder='Введите команду (например: help, players, buy firewall, nmap, ddos)...'
+              placeholder="help | players | buy firewall | nmap | ddos | iptables drop AS..."
               spellCheck={false}
               autoComplete="off"
             />

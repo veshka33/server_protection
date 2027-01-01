@@ -39,18 +39,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   return (
     <div className="inspector">
-      <div className="insp-head">
-        <img className="insp-icon" src={imgSrc} alt={node.label} />
-        <div style={{ minWidth: 0 }}>
-          <div className="insp-title">{node.label}</div>
-          <div className="insp-sub">
-            {bp.name} • {node.ip}
+      <div className="win-titlebar">
+        <span>Properties — {node.label}</span>
+        <button className="win-titlebar-btn" onClick={onClose}>×</button>
+      </div>
+      <div className="insp-body">
+        <div className="insp-head">
+          <img className="insp-icon" src={imgSrc} alt={node.label} />
+          <div style={{ minWidth: 0 }}>
+            <div className="insp-title">{node.label}</div>
+            <div className="insp-sub">
+              {bp.name} • {node.ip}
+            </div>
           </div>
         </div>
-        <button className="insp-close" onClick={onClose}>
-          <X size={15} />
-        </button>
-      </div>
 
       {!isIsp && (
         <>
@@ -66,7 +68,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 className="meter-fill"
                 style={{
                   width: `${revealed ? hpPct : 100}%`,
-                  background: !revealed ? '#475569' : hpPct > 50 ? '#34d399' : hpPct > 25 ? '#fbbf24' : '#ef4444',
+                  background: !revealed ? '#9ca3af' : hpPct > 50 ? '#008800' : hpPct > 25 ? '#cc8800' : '#cc0000',
                 }}
               />
             </div>
@@ -82,7 +84,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <div className="meter-track">
               <div
                 className="meter-fill"
-                style={{ width: `${revealed ? shPct : 60}%`, background: !revealed ? '#334155' : '#38bdf8' }}
+                style={{ width: `${revealed ? shPct : 60}%`, background: !revealed ? '#9ca3af' : '#000080' }}
               />
             </div>
           </div>
@@ -90,11 +92,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           {node.ddosLoad > 2 && (
             <div className="meter">
               <div className="meter-label">
-                <span style={{ color: '#fdba74' }}>DDoS LOAD</span>
-                <span style={{ color: '#fdba74' }}>{Math.round(node.ddosLoad)}%</span>
+                <span style={{ color: '#993300' }}>DDoS LOAD</span>
+                <span style={{ color: '#993300' }}>{Math.round(node.ddosLoad)}%</span>
               </div>
               <div className="meter-track">
-                <div className="meter-fill" style={{ width: `${node.ddosLoad}%`, background: '#f97316' }} />
+                <div className="meter-fill" style={{ width: `${node.ddosLoad}%`, background: '#cc4400' }} />
               </div>
             </div>
           )}
@@ -104,7 +106,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       <div className="insp-meta">
         <div>
           <span style={{ color: 'var(--text-muted)' }}>OWNER: </span>
-          <span style={{ color: owner?.color ?? '#cbd5e1' }}>
+          <span style={{ color: isIsp ? '#333' : owner?.color ?? '#333', fontWeight: 700 }}>
             {isIsp ? 'ISP-CORE' : owner?.nickname ?? '?'}
           </span>
         </div>
@@ -228,7 +230,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             style={{ width: '100%', marginTop: 6 }}
             onClick={() => onToggleBlockAsn(owner.asn)}
           >
-            <span style={{ display: 'flex', alignItems: 'center', gap: 5, color: ownerBlocked ? '#34d399' : '#f472b6' }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 5, color: ownerBlocked ? '#006600' : '#800080' }}>
               <Ban size={12} />
               {ownerBlocked ? `Снять DROP с AS${owner.asn}` : `iptables DROP AS${owner.asn}`}
             </span>
@@ -236,6 +238,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </button>
         </>
       )}
+      </div>
     </div>
   );
 };

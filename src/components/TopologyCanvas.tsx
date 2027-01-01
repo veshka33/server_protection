@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { NODE_BLUEPRINTS } from '../game/constants';
-import { getLoadedIcon } from '../game/icons';
+import { getLoadedIcon, getPacketFileImage } from '../game/icons';
 import { GameSnapshot, NetNode, NodeType, ToolMode } from '../game/types';
 
 export interface Camera {
@@ -114,13 +114,14 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
 
     const drawGrid = (w: number, h: number) => {
       const cam = cameraRef.current;
-      ctx.fillStyle = '#1f272e';
+      // Classic Windows Cisco Packet Tracer / Visio bright drafting grid
+      ctx.fillStyle = '#f2f4f7';
       ctx.fillRect(0, 0, w, h);
 
       const stepMinor = 28 * cam.zoom;
       const stepMajor = stepMinor * 5;
       if (stepMinor >= 8) {
-        ctx.strokeStyle = 'rgba(203, 213, 225, 0.045)';
+        ctx.strokeStyle = 'rgba(100, 116, 139, 0.14)';
         ctx.lineWidth = 1;
         const offX = ((-cam.x * cam.zoom + w / 2) % stepMinor + stepMinor) % stepMinor;
         const offY = ((-cam.y * cam.zoom + h / 2) % stepMinor + stepMinor) % stepMinor;
@@ -137,7 +138,7 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
       }
 
       if (stepMajor >= 20) {
-        ctx.strokeStyle = 'rgba(203, 213, 225, 0.095)';
+        ctx.strokeStyle = 'rgba(71, 85, 105, 0.22)';
         ctx.lineWidth = 1;
         const offX = ((-cam.x * cam.zoom + w / 2) % stepMajor + stepMajor) % stepMajor;
         const offY = ((-cam.y * cam.zoom + h / 2) % stepMajor + stepMajor) % stepMajor;
@@ -155,75 +156,75 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
     };
 
     const drawZones = (state: GameSnapshot, zoom: number, myId: string) => {
-      // Central ISP Backbone dashed cloud ring
+      // Central ISP Backbone dashed cloud ring (Packet Tracer white/slate cloud area)
       ctx.save();
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
-      ctx.fillStyle = 'rgba(148, 163, 184, 0.045)';
+      ctx.strokeStyle = '#64748b';
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.55)';
       ctx.lineWidth = 2;
-      ctx.setLineDash([8, 6]);
+      ctx.setLineDash([8, 5]);
       ctx.beginPath();
       ctx.ellipse(0, 10, 215, 165, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.font = '700 13px "JetBrains Mono", monospace';
-      ctx.fillStyle = 'rgba(226, 232, 240, 0.6)';
+      ctx.font = '700 12px "Tahoma", "Segoe UI", sans-serif';
+      ctx.fillStyle = '#000080';
       ctx.textAlign = 'center';
-      ctx.fillText('INTERNET BACKBONE • BGP CORE', 0, -135);
+      ctx.fillText('INTERNET BACKBONE (BGP CORE)', 0, -133);
       ctx.restore();
 
-      // Player Autonomous System dashed circles (like OSPF/VLAN zones in EVE-NG)
+      // Player Autonomous System dashed zones (classic Win98/Visio network boxes)
       for (const p of Object.values(state.players)) {
         const isMe = p.id === myId;
         ctx.save();
         ctx.beginPath();
         ctx.arc(p.zoneCenter.x, p.zoneCenter.y, p.zoneRadius, 0, Math.PI * 2);
-        ctx.fillStyle = isMe ? `${p.color}12` : `${p.color}0a`;
+        ctx.fillStyle = isMe ? `${p.color}18` : `${p.color}0e`;
         ctx.fill();
-        ctx.strokeStyle = isMe ? `${p.color}cc` : `${p.color}66`;
+        ctx.strokeStyle = isMe ? p.color : `${p.color}99`;
         ctx.lineWidth = isMe ? 2.4 : 1.7;
-        ctx.setLineDash([9, 6]);
+        ctx.setLineDash([8, 5]);
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Zone floating EVE-NG label pill
-        const label = `${isMe ? '★ ' : ''}AS${p.asn} • ${p.nickname}${p.isBot ? ' [AI]' : ''}`;
-        const sub = `${p.subnet} • ${Math.floor(p.score)} pts`;
-        ctx.font = '700 12px "JetBrains Mono", monospace';
-        const tw = Math.max(ctx.measureText(label).width, 130);
+        // Classic Win98 floating window-header label above each AS zone
+        const label = `${isMe ? '★ ' : ''}AS${p.asn} — ${p.nickname}${p.isBot ? ' [AI]' : ''}`;
+        const sub = `${p.subnet}  |  ${Math.floor(p.score)} pts`;
+        ctx.font = '700 11.5px "Tahoma", "Segoe UI", sans-serif';
+        const tw = Math.max(ctx.measureText(label).width, 136);
         const lx = p.zoneCenter.x;
         const ly = p.zoneCenter.y - p.zoneRadius - 14;
         if (zoom > 0.28) {
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
-          ctx.strokeStyle = isMe ? p.color : `${p.color}88`;
+          // Box body
+          ctx.fillStyle = '#d4d0c8';
+          ctx.strokeStyle = '#000000';
           ctx.lineWidth = 1.2;
-          ctx.beginPath();
-          ctx.roundRect(lx - tw / 2 - 12, ly - 17, tw + 24, 34, 7);
-          ctx.fill();
-          ctx.stroke();
+          ctx.fillRect(lx - tw / 2 - 12, ly - 18, tw + 24, 34);
+          ctx.strokeRect(lx - tw / 2 - 12, ly - 18, tw + 24, 34);
+          // Blue title bar strip
+          ctx.fillStyle = isMe ? '#000080' : p.color;
+          ctx.fillRect(lx - tw / 2 - 11, ly - 17, tw + 22, 16);
 
-          ctx.fillStyle = isMe ? '#f8fafc' : '#e2e8f0';
+          ctx.fillStyle = '#ffffff';
           ctx.textAlign = 'center';
-          ctx.fillText(label, lx, ly - 3);
-          ctx.font = '500 10px "JetBrains Mono", monospace';
-          ctx.fillStyle = p.color;
-          ctx.fillText(sub, lx, ly + 11);
+          ctx.fillText(label, lx, ly - 5);
+          ctx.font = '700 9.5px "Courier New", monospace';
+          ctx.fillStyle = '#000000';
+          ctx.fillText(sub, lx, ly + 10);
         }
         ctx.restore();
       }
     };
 
     const drawPortBadge = (x: number, y: number, text: string, color: string) => {
-      ctx.font = '600 8.5px "JetBrains Mono", monospace';
+      ctx.font = '700 8.5px "Courier New", monospace';
       const w = ctx.measureText(text).width + 6;
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+      ctx.fillStyle = '#ffffff';
       ctx.strokeStyle = color;
-      ctx.lineWidth = 0.8;
-      ctx.beginPath();
-      ctx.roundRect(x - w / 2, y - 6, w, 12, 3);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#e2e8f0';
+      ctx.lineWidth = 1;
+      ctx.fillRect(x - w / 2, y - 6, w, 12);
+      ctx.strokeRect(x - w / 2, y - 6, w, 12);
+      ctx.fillStyle = '#000000';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(text, x, y + 0.5);
@@ -238,30 +239,30 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
         const congested = l.loadPct > 45;
         const down = a.isolated || b.isolated;
 
-        let color = '#93c5fd';
+        let color = '#1e3a8a';
         let width = 2;
         let dashed: number[] = [];
 
         if (l.kind === 'serial') {
-          color = congested ? '#ef4444' : '#f59e0b';
-          width = 2.2;
+          color = congested ? '#cc0000' : '#cc5500';
+          width = 2.4;
           dashed = congested ? [6, 4] : [];
         } else if (l.kind === 'fiber') {
-          color = congested ? '#fb923c' : '#34d399';
+          color = congested ? '#cc4400' : '#007744';
           width = 2.4;
         } else if (l.kind === 'tunnel') {
-          color = '#a78bfa';
+          color = '#5b21b6';
           width = 2;
-          dashed = [7, 5];
+          dashed = [7, 4];
         } else if (l.kind === 'backbone') {
-          color = 'rgba(186, 230, 253, 0.55)';
-          width = 3.2;
+          color = '#475569';
+          width = 3;
           dashed = [6, 4];
         } else if (congested) {
-          color = '#f97316';
+          color = '#cc3300';
         }
         if (down) {
-          color = '#64748b';
+          color = '#9ca3af';
           dashed = [4, 5];
         }
 
@@ -326,6 +327,9 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
     };
 
     const drawPackets = (state: GameSnapshot) => {
+      const fileImg = getPacketFileImage();
+      const hasFileImg = Boolean(fileImg && fileImg.complete && fileImg.naturalWidth > 0);
+
       for (const p of state.packets) {
         if (p.progress < 0) continue;
         const a = state.nodes[p.route[p.segmentIndex]];
@@ -336,42 +340,46 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
 
         const isTraffic = p.type === 'traffic';
         ctx.save();
-        if (isTraffic) {
-          ctx.fillStyle = p.color;
-          ctx.globalAlpha = 0.72;
-          ctx.beginPath();
-          ctx.arc(x, y, 2.7, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
-        } else {
-          ctx.shadowColor = p.color;
-          ctx.shadowBlur = 12;
-          ctx.fillStyle = p.color;
-          if (p.type === 'sqli' || p.type === 'exploit') {
-            ctx.translate(x, y);
-            ctx.rotate(Math.PI / 4);
-            ctx.fillRect(-4.5, -4.5, 9, 9);
-          } else if (p.type === 'scan') {
+        if (hasFileImg && fileImg) {
+          // Crisp classic Windows 98 flying folder/document (directory_open_file_mydocs_4)
+          ctx.imageSmoothingEnabled = false;
+          const sz = isTraffic ? 17 : 23;
+          if (!isTraffic) {
+            ctx.fillStyle = '#ffffff';
             ctx.strokeStyle = p.color;
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.arc(x, y, 5, 0, Math.PI * 2);
-            ctx.stroke();
-          } else {
-            ctx.beginPath();
-            ctx.arc(x, y, p.type === 'hijack' ? 6 : 4.5, 0, Math.PI * 2);
-            ctx.fill();
+            ctx.lineWidth = 1.8;
+            ctx.fillRect(x - sz / 2 - 2, y - sz / 2 - 2, sz + 4, sz + 4);
+            ctx.strokeRect(x - sz / 2 - 2, y - sz / 2 - 2, sz + 4, sz + 4);
           }
-          ctx.restore();
+          ctx.drawImage(fileImg, Math.round(x - sz / 2), Math.round(y - sz / 2), sz, sz);
+        } else if (isTraffic) {
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(x, y, 3, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = p.color;
+          ctx.fillRect(x - 5, y - 4, 10, 8);
+          ctx.strokeStyle = '#000';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x - 5, y - 4, 10, 8);
+        }
+        ctx.restore();
 
-          if (p.label) {
-            ctx.save();
-            ctx.font = '700 9px "JetBrains Mono", monospace';
-            ctx.fillStyle = p.color;
-            ctx.textAlign = 'center';
-            ctx.fillText(p.label, x, y - 10);
-            ctx.restore();
-          }
+        if (!isTraffic && p.label) {
+          ctx.save();
+          ctx.font = '700 9px "Tahoma", sans-serif';
+          const lw = ctx.measureText(p.label).width + 6;
+          ctx.fillStyle = p.color;
+          ctx.fillRect(x - lw / 2, y - 24, lw, 12);
+          ctx.strokeStyle = '#000';
+          ctx.lineWidth = 0.8;
+          ctx.strokeRect(x - lw / 2, y - 24, lw, 12);
+          ctx.fillStyle = '#ffffff';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(p.label, x, y - 18);
+          ctx.restore();
         }
       }
     };
@@ -452,9 +460,9 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
           }
           ctx.save();
           if (n.isolated) ctx.globalAlpha = 0.45;
-          ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
-          ctx.shadowBlur = 9;
-          ctx.shadowOffsetY = 3;
+          ctx.shadowColor = 'rgba(0, 0, 0, 0.28)';
+          ctx.shadowBlur = 4;
+          ctx.shadowOffsetY = 2;
           ctx.drawImage(loaded.img, n.x - dw / 2, n.y - dh / 2, dw, dh);
           ctx.restore();
         } else {
@@ -510,51 +518,55 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
           }
         }
 
-        // EVE-NG style status triangle + node name & IP below
+        // Classic Windows / Packet Tracer icon label + IP below
         if (zoom > 0.35) {
           const textY = n.y + sz.h * 0.52 + 8;
-          ctx.font = '700 10.5px "JetBrains Mono", monospace';
+          ctx.font = '700 10.5px "Tahoma", "Segoe UI", sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          const statusDot = n.isolated ? '#fbbf24' : n.compromised ? '#ef4444' : '#34d399';
+          const statusDot = n.isolated ? '#cc8800' : n.compromised ? '#cc0000' : '#008800';
           const nameWidth = ctx.measureText(n.label).width;
-          // dark text backing
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+          // Crisp white label box with thin classic border
+          ctx.fillStyle = isSel ? '#000080' : 'rgba(255, 255, 255, 0.92)';
+          ctx.strokeStyle = isSel ? '#000000' : 'rgba(100, 116, 139, 0.45)';
+          ctx.lineWidth = 0.8;
+          ctx.fillRect(n.x - nameWidth / 2 - 11, textY - 7, nameWidth + 19, 14);
+          ctx.strokeRect(n.x - nameWidth / 2 - 11, textY - 7, nameWidth + 19, 14);
+
+          ctx.fillStyle = isSel ? '#00ff00' : statusDot;
           ctx.beginPath();
-          ctx.roundRect(n.x - nameWidth / 2 - 11, textY - 7, nameWidth + 19, 14, 3);
+          ctx.arc(n.x - nameWidth / 2 - 5, textY, 2.8, 0, Math.PI * 2);
           ctx.fill();
 
-          ctx.fillStyle = statusDot;
-          ctx.beginPath();
-          ctx.moveTo(n.x - nameWidth / 2 - 7, textY - 3.5);
-          ctx.lineTo(n.x - nameWidth / 2 - 2, textY);
-          ctx.lineTo(n.x - nameWidth / 2 - 7, textY + 3.5);
-          ctx.closePath();
-          ctx.fill();
-
-          ctx.fillStyle = '#f1f5f9';
+          ctx.fillStyle = isSel ? '#ffffff' : '#000000';
           ctx.fillText(n.label, n.x + 3, textY + 0.5);
 
           if (zoom > 0.6) {
-            ctx.font = '500 9px "JetBrains Mono", monospace';
-            ctx.fillStyle = owner ? owner.color : '#94a3b8';
-            ctx.fillText(n.ip, n.x, textY + 12.5);
+            ctx.font = '700 9px "Courier New", monospace';
+            const ipW = ctx.measureText(n.ip).width + 6;
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.86)';
+            ctx.fillRect(n.x - ipW / 2, textY + 8, ipW, 11);
+            ctx.fillStyle = owner ? owner.color : '#334155';
+            ctx.fillText(n.ip, n.x, textY + 13.5);
           }
 
-          // Compact HP / Shield bar for players' nodes
+          // Compact classic Win98 HP / Shield bar
           if (!isIsp && (isMe || n.discoveredBy.includes(myId) || n.hp < n.maxHp || zoom > 0.75)) {
-            const bw = 46;
+            const bw = 48;
             const bx = n.x - bw / 2;
-            const by = textY + (zoom > 0.6 ? 19 : 10);
-            ctx.fillStyle = 'rgba(9, 14, 20, 0.9)';
-            ctx.fillRect(bx, by, bw, 4);
+            const by = textY + (zoom > 0.6 ? 21 : 10);
+            ctx.fillStyle = '#ffffff';
+            ctx.strokeStyle = '#404040';
+            ctx.lineWidth = 1;
+            ctx.fillRect(bx, by, bw, 5);
+            ctx.strokeRect(bx, by, bw, 5);
             const hpPct = Math.max(0, Math.min(1, n.hp / n.maxHp));
-            ctx.fillStyle = hpPct > 0.5 ? '#34d399' : hpPct > 0.25 ? '#fbbf24' : '#ef4444';
-            ctx.fillRect(bx, by, bw * hpPct, 4);
+            ctx.fillStyle = hpPct > 0.5 ? '#009900' : hpPct > 0.25 ? '#cc8800' : '#cc0000';
+            ctx.fillRect(bx + 1, by + 1, Math.max(0, (bw - 2) * hpPct), 3);
             if (n.maxShield > 0 && n.shield > 0) {
               const shPct = Math.max(0, Math.min(1, n.shield / n.maxShield));
-              ctx.fillStyle = '#38bdf8';
-              ctx.fillRect(bx, by + 4.5, bw * shPct, 2);
+              ctx.fillStyle = '#0055cc';
+              ctx.fillRect(bx, by + 6, bw * shPct, 2);
             }
           }
         }
@@ -608,16 +620,19 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
       const cy = my + mh / 2;
 
       ctx.save();
-      ctx.fillStyle = 'rgba(13, 18, 24, 0.88)';
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+      ctx.fillStyle = '#d4d0c8';
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(mx, my, mw, mh);
+      ctx.strokeRect(mx, my, mw, mh);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(mx + 4, my + 4, mw - 8, mh - 8);
+      ctx.strokeStyle = '#808080';
       ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.roundRect(mx, my, mw, mh, 7);
-      ctx.fill();
-      ctx.stroke();
+      ctx.strokeRect(mx + 4, my + 4, mw - 8, mh - 8);
 
       // ISP core dot
-      ctx.fillStyle = '#cbd5e1';
+      ctx.fillStyle = '#475569';
       ctx.beginPath();
       ctx.arc(cx, cy, 4, 0, Math.PI * 2);
       ctx.fill();
@@ -631,7 +646,7 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
         ctx.arc(px, py, p.id === propsRef.current.localPlayerId ? 5 : 3.5, 0, Math.PI * 2);
         ctx.fill();
         if (p.id === propsRef.current.localPlayerId) {
-          ctx.strokeStyle = '#fff';
+          ctx.strokeStyle = '#000000';
           ctx.lineWidth = 1;
           ctx.stroke();
         }
@@ -643,13 +658,13 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
       const vh = (h / cam.zoom) * scale;
       const vx = cx + cam.x * scale - vw / 2;
       const vy = cy + cam.y * scale - vh / 2;
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.8)';
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#000080';
+      ctx.lineWidth = 1.3;
       ctx.strokeRect(
-        Math.max(mx + 2, vx),
-        Math.max(my + 2, vy),
-        Math.min(mw - 4, vw),
-        Math.min(mh - 4, vh)
+        Math.max(mx + 5, vx),
+        Math.max(my + 5, vy),
+        Math.min(mw - 10, vw),
+        Math.min(mh - 10, vh)
       );
       ctx.restore();
     };

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Activity, DollarSign, Image as ImageIcon, Radio, Shield, Sword, Users, Volume2, VolumeX, Wifi } from 'lucide-react';
+import { Activity, DollarSign, Image as ImageIcon, Radio, Shield, Sword, Users, Volume2, VolumeX } from 'lucide-react';
 import { RealtimeMode } from '../game/network';
 import { PlayerAS } from '../game/types';
 
@@ -28,17 +28,17 @@ export const TopBar: React.FC<TopBarProps> = ({
     <header className="topbar">
       <div className="topbar-left">
         <div className="brand">
-          <Wifi size={16} color="#38bdf8" />
+          <img src="/icons/packet-file.png" alt="NetWar" style={{ width: 20, height: 20, imageRendering: 'pixelated' }} />
           <span>NetWar.io</span>
-          <span className="brand-badge">EVE-NG</span>
+          <span className="brand-badge">WIN98</span>
         </div>
         {me && (
-          <button className="icon-btn" onClick={onFocusMine} title="Центрировать на моём AS">
+          <button className="icon-btn" onClick={onFocusMine} title="Перейти к моей подсети">
             <span
               style={{
-                width: 8,
-                height: 8,
-                borderRadius: '50%',
+                width: 9,
+                height: 9,
+                border: '1px solid #000',
                 background: me.color,
                 display: 'inline-block',
               }}
@@ -53,18 +53,18 @@ export const TopBar: React.FC<TopBarProps> = ({
       {me && (
         <div className="topbar-center">
           <div className="stat-pill money" title="Кредиты">
-            <DollarSign size={13} />
+            <DollarSign size={12} />
             {Math.floor(me.credits)}
           </div>
           <div className="stat-pill income" title="Доход в секунду">
-            <Activity size={13} />+{me.incomePerSec}/s
+            <Activity size={12} />+{me.incomePerSec}/s
           </div>
           <div className="stat-pill" title="Сила атаки">
-            <Sword size={13} color="#f87171" />
+            <Sword size={12} color="#a40000" />
             {me.attackPower}
           </div>
           <div className="stat-pill" title="Рейтинг защиты">
-            <Shield size={13} color="#34d399" />
+            <Shield size={12} color="#006600" />
             {me.defenseRating}
           </div>
         </div>
@@ -76,22 +76,22 @@ export const TopBar: React.FC<TopBarProps> = ({
           title={
             mode === 'online'
               ? 'Подключено через Supabase Realtime'
-              : 'Локальный режим с AI-ботами (добавьте env переменные Supabase для глобального онлайна)'
+              : 'Локальная AI-арена'
           }
         >
           <Radio size={12} />
           {mode === 'online' ? `LIVE • ${onlineCount}` : 'AI ARENA'}
         </div>
-        <div className="stat-pill" title="Всего AS на карте (игроки + боты)">
-          <Users size={12} color="#94a3b8" />
+        <div className="stat-pill" title="Всего сетей (игроки + боты)">
+          <Users size={12} color="#333" />
           {totalPlayers}
         </div>
-        <button className="icon-btn" onClick={onOpenIcons} title="Статус PNG-иконок">
-          <ImageIcon size={14} />
-          <span>Иконки</span>
+        <button className="icon-btn" onClick={onOpenIcons} title="Реестр иконок">
+          <ImageIcon size={13} />
+          <span>Icons</span>
         </button>
         <button className="icon-btn" onClick={onToggleMute} title={muted ? 'Включить звук' : 'Выключить звук'}>
-          {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+          {muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
         </button>
       </div>
     </header>

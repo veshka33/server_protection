@@ -44,9 +44,9 @@ export const ICON_SLOTS: IconSlot[] = [
     type: 'firewall',
     filename: 'firewall.png',
     label: 'Firewall / ACL (Файрвол)',
-    userProvided: false,
+    userProvided: true,
     recommendedSize: '256×256 PNG (прозрачный фон)',
-    notes: 'Кирпичная стена / щит в стиле Cisco ASA или EVE-NG.',
+    notes: 'Загружен вами (классическая кирпичная стена с глобусом).',
   },
   {
     type: 'switch',
@@ -68,17 +68,17 @@ export const ICON_SLOTS: IconSlot[] = [
     type: 'pc-bot',
     filename: 'pc-bot.png',
     label: 'PC / Botnet Node (ПК-атакующий)',
-    userProvided: false,
+    userProvided: true,
     recommendedSize: '256×256 PNG (прозрачный фон)',
-    notes: 'Монитор/ПК с терминалом или красным акцентом.',
+    notes: 'Загружен вами (классический Windows монитор + системник).',
   },
   {
     type: 'ids-ips',
     filename: 'ids-ips.png',
     label: 'IDS / IPS Sensor (Сенсор угроз)',
-    userProvided: false,
+    userProvided: true,
     recommendedSize: '256×256 PNG (прозрачный фон)',
-    notes: 'Радар / лупа / глаз сетевого мониторинга.',
+    notes: 'Извлечено из SHIDI_SHIELD_INTERNAL.ico (классический щит безопасности Windows).',
   },
   {
     type: 'load-balancer',
@@ -280,6 +280,11 @@ export interface LoadedIcon {
 
 const iconCache = new Map<NodeType, LoadedIcon>();
 const statusListeners = new Set<() => void>();
+let packetFileImg: HTMLImageElement | null = null;
+
+export function getPacketFileImage(): HTMLImageElement | null {
+  return packetFileImg;
+}
 
 export function subscribeIconStatus(fn: () => void): () => void {
   statusListeners.add(fn);
@@ -300,6 +305,11 @@ export function getIconStatusMap(): Record<NodeType, 'png' | 'fallback' | 'loadi
 }
 
 export function preloadAllIcons(): void {
+  if (!packetFileImg) {
+    const pf = new Image();
+    pf.src = '/icons/packet-file.png';
+    packetFileImg = pf;
+  }
   for (const slot of ICON_SLOTS) {
     if (iconCache.has(slot.type)) continue;
     // Immediately populate fallback so canvas renders cleanly on frame 1
