@@ -31,21 +31,38 @@ export class RealtimeTransport {
   public mode: RealtimeMode = 'local';
   public connected = false;
   public presenceCount = 1;
+  public room = 'global-eu';
   private senderId: string;
   private onEvent: (ev: NetEvent) => void;
-  private onStatus: (status: { connected: boolean; mode: RealtimeMode; onlineCount: number; message: string }) => void;
+  private onStatus: (status: {
+    connected: boolean;
+    mode: RealtimeMode;
+    onlineCount: number;
+    room: string;
+    message: string;
+  }) => void;
+  private onPeerLeave?: (peerId: string) => void;
 
   constructor(
     senderId: string,
     onEvent: (ev: NetEvent) => void,
-    onStatus: (status: { connected: boolean; mode: RealtimeMode; onlineCount: number; message: string }) => void
+    onStatus: (status: {
+      connected: boolean;
+      mode: RealtimeMode;
+      onlineCount: number;
+      room: string;
+      message: string;
+    }) => void,
+    onPeerLeave?: (peerId: string) => void
   ) {
     this.senderId = senderId;
     this.onEvent = onEvent;
     this.onStatus = onStatus;
+    this.onPeerLeave = onPeerLeave;
   }
 
-  async connect(room: string, nickname: string): Promise<void> {
+  async connect(room: string, nickname: string): Promise<boolean> {
+    this.room = room;
     if (!isSupabaseConfigured()) {
       this.mode = 'local';
       this.connected = false;
@@ -54,9 +71,10 @@ export class RealtimeTransport {
         connected: false,
         mode: 'local',
         onlineCount: 1,
+        room,
         message: 'Локальная AI-арена (добавьте VITE_SUPABASE_URL и VITE_SUPABASE_ANON_KEY для глобального онлайна)',
       });
-      return;
+      return false;
     }
 
     try {
@@ -68,7 +86,6 @@ export class RealtimeTransport {
         },
       });
 
-      this.mode = 'online';
       const chName = `netwar:${room}`;
       this.channel = this.client.channel(chName, {
         config: {
@@ -90,38 +107,79 @@ export class RealtimeTransport {
         this.presenceCount = Math.max(1, count);
         this.onStatus({
           connected: this.connected,
-          mode: 'online',
+          mode: this.connected ? 'online' : this.mode,
           onlineCount: this.presenceCount,
+          room,
           message: `Supabase Realtime • ${chName}`,
         });
       });
 
-      this.channel.subscribe(async (status) => {
-        if (status === 'SUBSCRIBED') {
-          this.connected = true;
-          await this.channel?.track({
-            id: this.senderId,
-            nickname,
-            joinedAt: Date.now(),
-          });
-          this.onStatus({
-            connected: true,
-            mode: 'online',
-            onlineCount: this.presenceCount,
-            message: `Supabase Realtime • ${chName}`,
-          });
-          // Ask existing peers for current topology snapshot
-          this.send('state_request', { requesterId: this.senderId });
-        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-          this.connected = false;
-          this.mode = 'local';
-          this.onStatus({
-            connected: false,
-            mode: 'local',
-            onlineCount: 1,
-            message: `Ошибка Supabase (${status}) — переключено на локальную арену`,
-          });
+      this.channel.on('presence', { event: 'leave' }, ({ key }) => {
+        if (key && key !== this.senderId) {
+          this.onPeerLeave?.(key);
         }
+      });
+
+      return await new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(ok);
+        };
+
+        const timer = window.setTimeout(() => {
+          if (!this.connected) {
+            this.mode = 'local';
+            this.onStatus({
+              connected: false,
+              mode: 'local',
+              onlineCount: 1,
+              room,
+              message: 'Таймаут подключения к Supabase — запущена локальная арена',
+            });
+            finish(false);
+          }
+        }, 6000);
+
+        this.channel?.subscribe(async (status) => {
+          if (status === 'SUBSCRIBED') {
+            this.connected = true;
+            this.mode = 'online';
+            try {
+              await this.channel?.track({
+                id: this.senderId,
+                nickname,
+                room,
+                joinedAt: Date.now(),
+              });
+            } catch {
+              // presence track best-effort
+            }
+            this.onStatus({
+              connected: true,
+              mode: 'online',
+              onlineCount: this.presenceCount,
+              room,
+              message: `Supabase Realtime • ${chName}`,
+            });
+            // Immediately ask existing peers in this room for their topology
+            this.send('state_request', { requesterId: this.senderId });
+            finish(true);
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            this.connected = false;
+            this.mode = 'local';
+            this.onStatus({
+              connected: false,
+              mode: 'local',
+              onlineCount: 1,
+              room,
+              message: `Ошибка Supabase (${status}) — переключено на локальную арену`,
+            });
+            finish(false);
+          }
+        });
       });
     } catch {
       this.mode = 'local';
@@ -130,8 +188,10 @@ export class RealtimeTransport {
         connected: false,
         mode: 'local',
         onlineCount: 1,
+        room,
         message: 'Не удалось подключиться к Supabase — работает локальная арена',
       });
+      return false;
     }
   }
 
@@ -143,11 +203,13 @@ export class RealtimeTransport {
       timestamp: Date.now(),
       payload,
     };
-    this.channel.send({
-      type: 'broadcast',
-      event: 'game_event',
-      payload: ev,
-    });
+    this.channel
+      .send({
+        type: 'broadcast',
+        event: 'game_event',
+        payload: ev,
+      })
+      .catch(() => {});
   }
 
   disconnect(): void {

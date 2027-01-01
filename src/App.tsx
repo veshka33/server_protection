@@ -55,9 +55,15 @@ export default function App() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [, setHudTick] = useState(0);
   const [, setIconVersion] = useState(0);
-  const [rtStatus, setRtStatus] = useState<{ mode: RealtimeMode; onlineCount: number; message: string }>({
+  const [rtStatus, setRtStatus] = useState<{
+    mode: RealtimeMode;
+    onlineCount: number;
+    room: string;
+    message: string;
+  }>({
     mode: 'local',
     onlineCount: 1,
+    room: 'global-eu',
     message: 'AI Arena',
   });
 
@@ -107,6 +113,41 @@ export default function App() {
     else focusCoords(0, 0, 0.56);
   }, [focusCoords]);
 
+  const removePlayerFromState = useCallback(
+    (pid: string, logLeave = true) => {
+      const st = stateRef.current;
+      const p = st.players[pid];
+      if (!p) return;
+      if (logLeave && !p.isBot) {
+        addLog('system', `[BGP] Сосед ${p.nickname} (AS${p.asn}) отключился`);
+      }
+      delete st.players[pid];
+      for (const n of Object.values(st.nodes)) {
+        if (n.ownerId === pid) delete st.nodes[n.id];
+      }
+      for (const l of Object.values(st.links)) {
+        if (l.ownerId === pid) {
+          [st.nodes[l.sourceId], st.nodes[l.targetId]].forEach((node) => {
+            node?.interfaces.forEach((iface) => {
+              if (iface.connectedLinkId === l.id) iface.connectedLinkId = null;
+            });
+          });
+          delete st.links[l.id];
+        }
+      }
+      st.packets = st.packets.filter((pkt) => pkt.ownerId !== pid && pkt.targetOwnerId !== pid);
+    },
+    [addLog]
+  );
+
+  const clearLocalBots = useCallback(() => {
+    const botIds = Object.values(stateRef.current.players)
+      .filter((p) => p.isBot)
+      .map((p) => p.id);
+    if (botIds.length === 0) return;
+    botIds.forEach((id) => removePlayerFromState(id, false));
+  }, [removePlayerFromState]);
+
   const handleRemoteEvent = useCallback(
     (ev: NetEvent) => {
       const st = stateRef.current;
@@ -131,10 +172,15 @@ export default function App() {
           const nodes = (payload.nodes as NetNode[]) ?? [];
           const links = (payload.links as NetLink[]) ?? [];
           if (!p || p.id === myId) return;
+          clearLocalBots();
+          const isNew = !st.players[p.id];
           st.players[p.id] = p;
           for (const n of nodes) st.nodes[n.id] = n;
           for (const l of links) st.links[l.id] = l;
           recomputePlayerStats(st, p.id);
+          if (isNew) {
+            addLog('info', `[BGP] Обнаружен игрок: ${p.nickname} (AS${p.asn}, ${p.subnet})`);
+          }
           break;
         }
         case 'player_upsert': {
@@ -142,6 +188,7 @@ export default function App() {
           const nodes = (payload.nodes as NetNode[]) ?? [];
           const links = (payload.links as NetLink[]) ?? [];
           if (!p || p.id === myId) return;
+          clearLocalBots();
           const isNew = !st.players[p.id];
           st.players[p.id] = p;
           for (const n of nodes) st.nodes[n.id] = n;
@@ -153,18 +200,29 @@ export default function App() {
           }
           break;
         }
+        case 'player_stats': {
+          const { playerId, score, credits, kills, blocks, incomePerSec } = payload as {
+            playerId: string;
+            score: number;
+            credits: number;
+            kills: number;
+            blocks: number;
+            incomePerSec: number;
+          };
+          const p = st.players[playerId];
+          if (p && playerId !== myId) {
+            p.score = score;
+            p.credits = credits;
+            p.kills = kills;
+            p.blocks = blocks;
+            p.incomePerSec = incomePerSec;
+          }
+          break;
+        }
         case 'player_leave': {
           const pid = payload.playerId as string;
           if (!pid || pid === myId) return;
-          const p = st.players[pid];
-          if (p) addLog('system', `[BGP] Сосед ${p.nickname} (AS${p.asn}) отключился`);
-          delete st.players[pid];
-          for (const n of Object.values(st.nodes)) {
-            if (n.ownerId === pid) delete st.nodes[n.id];
-          }
-          for (const l of Object.values(st.links)) {
-            if (l.ownerId === pid) delete st.links[l.id];
-          }
+          removePlayerFromState(pid, true);
           break;
         }
         case 'node_upsert': {
@@ -232,7 +290,7 @@ export default function App() {
           break;
       }
     },
-    [addLog]
+    [addLog, clearLocalBots, removePlayerFromState]
   );
 
   const handleJoin = useCallback(
@@ -241,43 +299,80 @@ export default function App() {
       const playerId = makeId('u');
       const st = createInitialState(room);
       stateRef.current = st;
+      setLocalPlayerId(playerId);
+      localIdRef.current = playerId;
+      setRtStatus({ mode: 'local', onlineCount: 1, room, message: `Подключение к #${room}...` });
+
+      const transport = new RealtimeTransport(
+        playerId,
+        handleRemoteEvent,
+        (status) => {
+          setRtStatus({
+            mode: status.mode,
+            onlineCount: status.onlineCount,
+            room: status.room,
+            message: status.message,
+          });
+        },
+        (peerId) => {
+          removePlayerFromState(peerId, true);
+        }
+      );
+      transportRef.current = transport;
+
+      // 1. Wait until Supabase Realtime channel is actually SUBSCRIBED
+      const isOnline = await transport.connect(room, nickname);
+
+      // 2. Give peers already in this room ~450ms to answer state_request
+      //    so we pick a guaranteed free non-overlapping ring slot!
+      if (isOnline) {
+        await new Promise((r) => window.setTimeout(r, 450));
+      }
 
       const ispNodes = Object.values(st.nodes).filter((n) => n.ownerId === 'isp');
-      const generated = generateStarterAS(playerId, nickname, color, [], false, ispNodes);
+      const existingRealPlayers = Object.values(st.players).filter((p) => !p.isBot);
+      const generated = generateStarterAS(
+        playerId,
+        nickname,
+        color,
+        existingRealPlayers,
+        false,
+        ispNodes
+      );
       st.players[playerId] = generated.player;
       for (const n of generated.nodes) st.nodes[n.id] = n;
       for (const l of generated.links) st.links[l.id] = l;
       recomputePlayerStats(st, playerId);
 
-      setLocalPlayerId(playerId);
-      localIdRef.current = playerId;
       setJoined(true);
       focusCoords(generated.player.zoneCenter.x, generated.player.zoneCenter.y, 0.85);
 
-      const transport = new RealtimeTransport(playerId, handleRemoteEvent, (status) => {
-        setRtStatus({ mode: status.mode, onlineCount: status.onlineCount, message: status.message });
-      });
-      transportRef.current = transport;
-      await transport.connect(room, nickname);
-
-      // Spawn AI bots so arena is immediately alive
-      const botTarget = transport.mode === 'online' ? MAX_BOTS_ONLINE : MAX_BOTS_LOCAL;
-      spawnBots(st, botTarget);
-
-      if (transport.mode === 'online') {
+      if (isOnline) {
+        // Now connected is guaranteed TRUE — broadcast our AS immediately!
         transport.send('player_upsert', {
           player: generated.player,
           nodes: generated.nodes,
           links: generated.links,
         });
+        // Spawn practice bots only if we're currently alone in the room
+        if (existingRealPlayers.length === 0 && transport.presenceCount <= 1) {
+          spawnBots(st, MAX_BOTS_ONLINE);
+        }
+      } else {
+        spawnBots(st, MAX_BOTS_LOCAL);
       }
 
-      addKillFeed(st, `${nickname} (AS${generated.player.asn}) вошёл в сеть`, color);
+      addKillFeed(st, `${nickname} (AS${generated.player.asn}) вошёл в #${room}`, color);
       addLog('ok', `Добро пожаловать в NetWar.io, ${nickname}! Ваш AS${generated.player.asn} (${generated.player.subnet})`);
-      addLog('system', `Режим: ${transport.mode === 'online' ? 'Supabase Realtime LIVE' : 'Локальная AI-арена (добавьте VITE_SUPABASE_URL и VITE_SUPABASE_ANON_KEY для глобального онлайна)'}`);
-      addLog('info', 'Подсказка: жмите "+" чтобы строить узлы, кликайте по чужим серверам для атаки или пишите команды в CLI ("help").');
+      addLog(
+        'system',
+        isOnline
+          ? `Режим: Supabase Realtime LIVE • комната #${room} (канал netwar:${room})`
+          : 'Режим: Локальная AI-арена'
+      );
+      addLog('info', 'Подсказка: нажмите "#" сверху, чтобы скопировать ссылку-приглашение в эту комнату.');
     },
-    [addLog, focusCoords, handleRemoteEvent]
+    [addLog, focusCoords, handleRemoteEvent, removePlayerFromState]
   );
 
   // Clean up on unmount / tab close
@@ -300,6 +395,7 @@ export default function App() {
     let last = performance.now();
     let hudAcc = 0;
     let botAcc = 0;
+    let syncAcc = 0;
     const simTimer = window.setInterval(() => {
       const now = performance.now();
       const dt = Math.min(0.12, (now - last) / 1000);
@@ -312,6 +408,28 @@ export default function App() {
         if (botAcc >= 2.8) {
           botAcc = 0;
           stepBots(stateRef.current, localIdRef.current, addLog);
+        }
+
+        // Periodic stats sync & self-healing room discovery in online mode
+        syncAcc += dt;
+        if (syncAcc >= 5) {
+          syncAcc = 0;
+          const tr = transportRef.current;
+          const meNow = stateRef.current.players[localIdRef.current];
+          if (tr && tr.connected && meNow) {
+            tr.send('player_stats', {
+              playerId: meNow.id,
+              score: meNow.score,
+              credits: meNow.credits,
+              kills: meNow.kills,
+              blocks: meNow.blocks,
+              incomePerSec: meNow.incomePerSec,
+            });
+            const realCount = Object.values(stateRef.current.players).filter((p) => !p.isBot).length;
+            if (tr.presenceCount > realCount) {
+              tr.send('state_request', { requesterId: meNow.id });
+            }
+          }
         }
       }
 
@@ -614,6 +732,7 @@ export default function App() {
             onlineCount={rtStatus.onlineCount}
             totalPlayers={allPlayers.length}
             mode={rtStatus.mode}
+            room={rtStatus.room}
             muted={muted}
             onToggleMute={() => {
               sfx.muted = !muted;
@@ -621,6 +740,11 @@ export default function App() {
             }}
             onOpenIcons={() => setIconsModalOpen(true)}
             onFocusMine={focusMine}
+            onCopyRoomLink={() => {
+              const url = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(rtStatus.room)}`;
+              navigator.clipboard?.writeText(url).catch(() => {});
+              addLog('ok', `Ссылка на комнату #${rtStatus.room} скопирована: ${url}`);
+            }}
           />
 
           <LeftToolbar

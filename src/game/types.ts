@@ -154,6 +154,7 @@ export interface NetEvent {
   kind:
     | 'player_upsert'
     | 'player_leave'
+    | 'player_stats'
     | 'node_upsert'
     | 'node_move'
     | 'node_delete'

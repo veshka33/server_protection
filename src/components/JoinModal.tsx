@@ -8,10 +8,20 @@ interface JoinModalProps {
 
 export const JoinModal: React.FC<JoinModalProps> = ({ onJoin }) => {
   const savedNick = typeof window !== 'undefined' ? window.localStorage.getItem('netwar_nick') ?? '' : '';
+  const urlRoom =
+    typeof window !== 'undefined'
+      ? (new URLSearchParams(window.location.search).get('room') ?? '')
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9-_]/g, '')
+          .slice(0, 24)
+      : '';
   const [nickname, setNickname] = useState(savedNick);
   const [color, setColor] = useState('#0055cc');
-  const [room, setRoom] = useState(ROOM_OPTIONS[0].id);
-  const [customRoom, setCustomRoom] = useState('');
+  const [room, setRoom] = useState(ROOM_OPTIONS.some((r) => r.id === urlRoom) ? urlRoom : ROOM_OPTIONS[0].id);
+  const [customRoom, setCustomRoom] = useState(
+    urlRoom && !ROOM_OPTIONS.some((r) => r.id === urlRoom) ? urlRoom : ''
+  );
   const onlineReady = isSupabaseConfigured();
 
   const submit = (e: React.FormEvent) => {

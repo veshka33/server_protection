@@ -8,10 +8,12 @@ interface TopBarProps {
   onlineCount: number;
   totalPlayers: number;
   mode: RealtimeMode;
+  room: string;
   muted: boolean;
   onToggleMute: () => void;
   onOpenIcons: () => void;
   onFocusMine: () => void;
+  onCopyRoomLink: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -19,10 +21,12 @@ export const TopBar: React.FC<TopBarProps> = ({
   onlineCount,
   totalPlayers,
   mode,
+  room,
   muted,
   onToggleMute,
   onOpenIcons,
   onFocusMine,
+  onCopyRoomLink,
 }) => {
   return (
     <header className="topbar">
@@ -71,11 +75,18 @@ export const TopBar: React.FC<TopBarProps> = ({
       )}
 
       <div className="topbar-right">
+        <button
+          className="icon-btn"
+          onClick={onCopyRoomLink}
+          title={`Комната: ${room} — нажмите, чтобы скопировать ссылку-приглашение`}
+        >
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5 }}>#{room}</span>
+        </button>
         <div
           className={`stat-pill ${mode === 'online' ? 'online' : 'local'}`}
           title={
             mode === 'online'
-              ? 'Подключено через Supabase Realtime'
+              ? `Подключено через Supabase Realtime (netwar:${room})`
               : 'Локальная AI-арена'
           }
         >
