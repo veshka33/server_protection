@@ -1,0 +1,650 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { IconStatusModal } from './components/IconStatusModal';
+import { InspectorPanel } from './components/InspectorPanel';
+import { JoinModal } from './components/JoinModal';
+import { Leaderboard } from './components/Leaderboard';
+import { LeftToolbar } from './components/LeftToolbar';
+import { TerminalDrawer } from './components/TerminalDrawer';
+import { Camera, TopologyCanvas } from './components/TopologyCanvas';
+import { TopBar } from './components/TopBar';
+import { executeCliCommand } from './game/cli';
+import { ATTACK_SPECS, MAX_BOTS_LOCAL, MAX_BOTS_ONLINE, NODE_BLUEPRINTS } from './game/constants';
+import { preloadAllIcons, subscribeIconStatus } from './game/icons';
+import { RealtimeMode, RealtimeTransport } from './game/network';
+import {
+  addKillFeed,
+  applyDefenseAction,
+  buildNodeForPlayer,
+  createInitialState,
+  deleteNodeSafe,
+  getTimeStamp,
+  launchAttackPackets,
+  recomputePlayerStats,
+  spawnBots,
+  stepBots,
+  stepSimulation,
+} from './game/simulation';
+import { sfx } from './game/sound';
+import { createLink, generateStarterAS, makeId } from './game/topologyGen';
+import {
+  AttackType,
+  DefenseType,
+  GameSnapshot,
+  LogEntry,
+  NetEvent,
+  NetLink,
+  NetNode,
+  NodeType,
+  PlayerAS,
+  ToolMode,
+} from './game/types';
+
+export default function App() {
+  const [joined, setJoined] = useState(false);
+  const [localPlayerId, setLocalPlayerId] = useState('');
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [toolMode, setToolMode] = useState<ToolMode>('select');
+  const [placingType, setPlacingType] = useState<NodeType | null>(null);
+  const [cableFromId, setCableFromId] = useState<string | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [terminalOpen, setTerminalOpen] = useState(true);
+  const [showMinimap, setShowMinimap] = useState(true);
+  const [iconsModalOpen, setIconsModalOpen] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [, setHudTick] = useState(0);
+  const [, setIconVersion] = useState(0);
+  const [rtStatus, setRtStatus] = useState<{ mode: RealtimeMode; onlineCount: number; message: string }>({
+    mode: 'local',
+    onlineCount: 1,
+    message: 'AI Arena',
+  });
+
+  const stateRef = useRef<GameSnapshot>(createInitialState('global-eu'));
+  const cameraRef = useRef<Camera>({ x: 0, y: 0, zoom: 0.56 });
+  const transportRef = useRef<RealtimeTransport | null>(null);
+  const localIdRef = useRef('');
+  localIdRef.current = localPlayerId;
+  const selectedIdRef = useRef<string | null>(null);
+  selectedIdRef.current = selectedNodeId;
+
+  const addLog = useCallback((level: LogEntry['level'], text: string) => {
+    setLogs((prev) => {
+      const next = [...prev, { id: makeId('log'), timestamp: getTimeStamp(), level, text }];
+      return next.length > 140 ? next.slice(next.length - 140) : next;
+    });
+  }, []);
+
+  // Preload icons + subscribe to updates
+  useEffect(() => {
+    preloadAllIcons();
+    const unsub = subscribeIconStatus(() => setIconVersion((v) => v + 1));
+    // Populate preview bots behind Join modal so background immediately looks alive!
+    spawnBots(stateRef.current, MAX_BOTS_LOCAL);
+    return () => {
+      unsub();
+    };
+  }, []);
+
+  const focusCoords = useCallback((x: number, y: number, zoom?: number) => {
+    cameraRef.current.x = x;
+    cameraRef.current.y = y;
+    if (zoom !== undefined) cameraRef.current.zoom = zoom;
+  }, []);
+
+  const focusNode = useCallback(
+    (nodeId: string) => {
+      const n = stateRef.current.nodes[nodeId];
+      if (n) focusCoords(n.x, n.y, Math.max(cameraRef.current.zoom, 0.85));
+    },
+    [focusCoords]
+  );
+
+  const focusMine = useCallback(() => {
+    const me = stateRef.current.players[localIdRef.current];
+    if (me) focusCoords(me.zoneCenter.x, me.zoneCenter.y, 0.88);
+    else focusCoords(0, 0, 0.56);
+  }, [focusCoords]);
+
+  const handleRemoteEvent = useCallback(
+    (ev: NetEvent) => {
+      const st = stateRef.current;
+      const myId = localIdRef.current;
+      const payload = ev.payload as Record<string, unknown>;
+
+      switch (ev.kind) {
+        case 'state_request': {
+          const me = st.players[myId];
+          if (!me) return;
+          const myNodes = Object.values(st.nodes).filter((n) => n.ownerId === myId);
+          const myLinks = Object.values(st.links).filter((l) => l.ownerId === myId);
+          transportRef.current?.send('state_snapshot', {
+            player: me,
+            nodes: myNodes,
+            links: myLinks,
+          });
+          break;
+        }
+        case 'state_snapshot': {
+          const p = payload.player as PlayerAS | undefined;
+          const nodes = (payload.nodes as NetNode[]) ?? [];
+          const links = (payload.links as NetLink[]) ?? [];
+          if (!p || p.id === myId) return;
+          st.players[p.id] = p;
+          for (const n of nodes) st.nodes[n.id] = n;
+          for (const l of links) st.links[l.id] = l;
+          recomputePlayerStats(st, p.id);
+          break;
+        }
+        case 'player_upsert': {
+          const p = payload.player as PlayerAS | undefined;
+          const nodes = (payload.nodes as NetNode[]) ?? [];
+          const links = (payload.links as NetLink[]) ?? [];
+          if (!p || p.id === myId) return;
+          const isNew = !st.players[p.id];
+          st.players[p.id] = p;
+          for (const n of nodes) st.nodes[n.id] = n;
+          for (const l of links) st.links[l.id] = l;
+          recomputePlayerStats(st, p.id);
+          if (isNew) {
+            addKillFeed(st, `${p.nickname} (AS${p.asn}) подключился к сети`, p.color);
+            addLog('info', `[BGP] Новый сосед: ${p.nickname} (AS${p.asn}, ${p.subnet})`);
+          }
+          break;
+        }
+        case 'player_leave': {
+          const pid = payload.playerId as string;
+          if (!pid || pid === myId) return;
+          const p = st.players[pid];
+          if (p) addLog('system', `[BGP] Сосед ${p.nickname} (AS${p.asn}) отключился`);
+          delete st.players[pid];
+          for (const n of Object.values(st.nodes)) {
+            if (n.ownerId === pid) delete st.nodes[n.id];
+          }
+          for (const l of Object.values(st.links)) {
+            if (l.ownerId === pid) delete st.links[l.id];
+          }
+          break;
+        }
+        case 'node_upsert': {
+          const n = payload.node as NetNode | undefined;
+          if (n && n.ownerId !== myId) st.nodes[n.id] = n;
+          break;
+        }
+        case 'node_move': {
+          const { nodeId, x, y } = payload as { nodeId: string; x: number; y: number };
+          const n = st.nodes[nodeId];
+          if (n && n.ownerId !== myId) {
+            n.x = x;
+            n.y = y;
+          }
+          break;
+        }
+        case 'node_delete': {
+          const { nodeId, deletedLinkIds } = payload as { nodeId: string; deletedLinkIds?: string[] };
+          delete st.nodes[nodeId];
+          deletedLinkIds?.forEach((lid) => delete st.links[lid]);
+          break;
+        }
+        case 'link_upsert': {
+          const l = payload.link as NetLink | undefined;
+          if (l) st.links[l.id] = l;
+          break;
+        }
+        case 'attack_launch': {
+          const { attackerId, targetNodeId, attackType } = payload as {
+            attackerId: string;
+            targetNodeId: string;
+            attackType: AttackType;
+          };
+          if (attackerId !== myId) {
+            launchAttackPackets(st, attackerId, targetNodeId, attackType, myId, addLog);
+          }
+          break;
+        }
+        case 'defense_action': {
+          const { playerId, nodeId, action } = payload as {
+            playerId: string;
+            nodeId: string;
+            action: DefenseType;
+          };
+          if (playerId !== myId) {
+            applyDefenseAction(st, playerId, nodeId, action, myId, addLog);
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    },
+    [addLog]
+  );
+
+  const handleJoin = useCallback(
+    async (nickname: string, color: string, room: string) => {
+      sfx.deploy();
+      const playerId = makeId('u');
+      const st = createInitialState(room);
+      stateRef.current = st;
+
+      const ispNodes = Object.values(st.nodes).filter((n) => n.ownerId === 'isp');
+      const generated = generateStarterAS(playerId, nickname, color, [], false, ispNodes);
+      st.players[playerId] = generated.player;
+      for (const n of generated.nodes) st.nodes[n.id] = n;
+      for (const l of generated.links) st.links[l.id] = l;
+      recomputePlayerStats(st, playerId);
+
+      setLocalPlayerId(playerId);
+      localIdRef.current = playerId;
+      setJoined(true);
+      focusCoords(generated.player.zoneCenter.x, generated.player.zoneCenter.y, 0.85);
+
+      const transport = new RealtimeTransport(playerId, handleRemoteEvent, (status) => {
+        setRtStatus({ mode: status.mode, onlineCount: status.onlineCount, message: status.message });
+      });
+      transportRef.current = transport;
+      await transport.connect(room, nickname);
+
+      // Spawn AI bots so arena is immediately alive
+      const botTarget = transport.mode === 'online' ? MAX_BOTS_ONLINE : MAX_BOTS_LOCAL;
+      spawnBots(st, botTarget);
+
+      if (transport.mode === 'online') {
+        transport.send('player_upsert', {
+          player: generated.player,
+          nodes: generated.nodes,
+          links: generated.links,
+        });
+      }
+
+      addKillFeed(st, `${nickname} (AS${generated.player.asn}) вошёл в сеть`, color);
+      addLog('ok', `Добро пожаловать в NetWar.io, ${nickname}! Ваш AS${generated.player.asn} (${generated.player.subnet})`);
+      addLog('system', `Режим: ${transport.mode === 'online' ? 'Supabase Realtime LIVE' : 'Локальная AI-арена (добавьте VITE_SUPABASE_URL и VITE_SUPABASE_ANON_KEY для глобального онлайна)'}`);
+      addLog('info', 'Подсказка: жмите "+" чтобы строить узлы, кликайте по чужим серверам для атаки или пишите команды в CLI ("help").');
+    },
+    [addLog, focusCoords, handleRemoteEvent]
+  );
+
+  // Clean up on unmount / tab close
+  useEffect(() => {
+    const onUnload = () => {
+      if (localIdRef.current) {
+        transportRef.current?.send('player_leave', { playerId: localIdRef.current });
+      }
+      transportRef.current?.disconnect();
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onUnload);
+      onUnload();
+    };
+  }, []);
+
+  // Main simulation tick loop (20Hz sim, 6Hz HUD snapshot update)
+  useEffect(() => {
+    let last = performance.now();
+    let hudAcc = 0;
+    let botAcc = 0;
+    const simTimer = window.setInterval(() => {
+      const now = performance.now();
+      const dt = Math.min(0.12, (now - last) / 1000);
+      last = now;
+
+      stepSimulation(stateRef.current, dt, localIdRef.current, addLog);
+
+      if (joined) {
+        botAcc += dt;
+        if (botAcc >= 2.8) {
+          botAcc = 0;
+          stepBots(stateRef.current, localIdRef.current, addLog);
+        }
+      }
+
+      hudAcc += dt;
+      if (hudAcc >= 0.16) {
+        hudAcc = 0;
+        setHudTick((t) => (t + 1) % 100000);
+      }
+    }, 50);
+
+    return () => window.clearInterval(simTimer);
+  }, [joined, addLog]);
+
+  // Action handlers
+  const handleAttack = useCallback(
+    (targetNodeId: string, type: AttackType) => {
+      const st = stateRef.current;
+      const pid = localIdRef.current;
+      const me = st.players[pid];
+      const spec = ATTACK_SPECS[type];
+      if (!me) return;
+      if (me.credits < spec.cost) {
+        addLog('warn', `Недостаточно средств для ${spec.label}: нужно $${spec.cost}.`);
+        return;
+      }
+      const res = launchAttackPackets(st, pid, targetNodeId, type, pid, addLog);
+      if (!res.ok) {
+        addLog('warn', res.error ?? 'Атака невозможна.');
+        return;
+      }
+      me.credits -= spec.cost;
+      transportRef.current?.send('attack_launch', {
+        attackerId: pid,
+        targetNodeId,
+        attackType: type,
+      });
+      setHudTick((t) => t + 1);
+    },
+    [addLog]
+  );
+
+  const handleDefend = useCallback(
+    (nodeId: string, action: DefenseType) => {
+      const st = stateRef.current;
+      const pid = localIdRef.current;
+      const res = applyDefenseAction(st, pid, nodeId, action, pid, addLog);
+      if (!res.ok) {
+        addLog('warn', res.message);
+        return;
+      }
+      transportRef.current?.send('defense_action', { playerId: pid, nodeId, action });
+      setHudTick((t) => t + 1);
+    },
+    [addLog]
+  );
+
+  const handlePlaceNode = useCallback(
+    (type: NodeType, x?: number, y?: number) => {
+      const st = stateRef.current;
+      const pid = localIdRef.current;
+      const res = buildNodeForPlayer(st, pid, type, x, y, selectedIdRef.current ?? undefined);
+      if (!res.ok || !res.node) {
+        addLog('warn', res.error ?? 'Не удалось построить узел.');
+        return;
+      }
+      sfx.deploy();
+      addLog('ok', `Развёрнут ${res.node.label} (${NODE_BLUEPRINTS[type].name}) • IP ${res.node.ip}`);
+      setSelectedNodeId(res.node.id);
+      setPlacingType(null);
+      transportRef.current?.send('node_upsert', { node: res.node });
+      if (res.link) transportRef.current?.send('link_upsert', { link: res.link });
+      setHudTick((t) => t + 1);
+    },
+    [addLog]
+  );
+
+  const handleConnectNodes = useCallback(
+    (idA: string, idB: string) => {
+      if (idA === idB) return;
+      const st = stateRef.current;
+      const a = st.nodes[idA];
+      const b = st.nodes[idB];
+      if (!a || !b) return;
+      const exists = Object.values(st.links).some(
+        (l) => (l.sourceId === idA && l.targetId === idB) || (l.sourceId === idB && l.targetId === idA)
+      );
+      if (exists) {
+        addLog('warn', `Кабель между ${a.label} и ${b.label} уже существует.`);
+        return;
+      }
+      const isAllowed = a.ownerId === localIdRef.current || b.ownerId === localIdRef.current;
+      if (!isAllowed) {
+        addLog('warn', 'Можно соединять только кабели своей сети (или свой роутер с ISP).');
+        return;
+      }
+      const link = createLink(a, b, localIdRef.current);
+      st.links[link.id] = link;
+      sfx.cable();
+      addLog('ok', `Кабель подключён: ${a.label}[${link.sourcePort}] ── ${b.label}[${link.targetPort}] (${link.kind})`);
+      transportRef.current?.send('link_upsert', { link });
+    },
+    [addLog]
+  );
+
+  const handleCableClick = useCallback(
+    (nodeId: string) => {
+      if (!cableFromId) {
+        setCableFromId(nodeId);
+        const n = stateRef.current.nodes[nodeId];
+        addLog('system', `Выберите второй узел для кабеля от ${n?.label ?? nodeId}...`);
+      } else {
+        handleConnectNodes(cableFromId, nodeId);
+        setCableFromId(null);
+      }
+    },
+    [addLog, cableFromId, handleConnectNodes]
+  );
+
+  const handleDeleteNode = useCallback(
+    (nodeId: string) => {
+      const st = stateRef.current;
+      const node = st.nodes[nodeId];
+      const res = deleteNodeSafe(st, localIdRef.current, nodeId);
+      if (!res.ok) {
+        addLog('warn', res.error ?? 'Нельзя удалить этот узел.');
+        return;
+      }
+      sfx.click();
+      addLog('system', `Удалён узел ${node?.label ?? nodeId} (возврат 50%)`);
+      if (selectedIdRef.current === nodeId) setSelectedNodeId(null);
+      transportRef.current?.send('node_delete', { nodeId, deletedLinkIds: res.deletedLinkIds });
+      setHudTick((t) => t + 1);
+    },
+    [addLog]
+  );
+
+  const handleNodeMoveEnd = useCallback((nodeId: string, x: number, y: number) => {
+    recomputePlayerStats(stateRef.current, localIdRef.current);
+    transportRef.current?.send('node_move', { nodeId, x, y });
+  }, []);
+
+  const handleToggleBlockAsn = useCallback(
+    (asn: number) => {
+      const me = stateRef.current.players[localIdRef.current];
+      if (!me) return;
+      const idx = me.blockedAsns.indexOf(asn);
+      if (idx >= 0) {
+        me.blockedAsns.splice(idx, 1);
+        addLog('ok', `iptables -D INPUT -s AS${asn} -j DROP (разблокирован)`);
+      } else {
+        me.blockedAsns.push(asn);
+        sfx.block();
+        addLog('drop', `iptables -A INPUT -s AS${asn} -j DROP (трафик режется на 75%!)`);
+      }
+      setHudTick((t) => t + 1);
+    },
+    [addLog]
+  );
+
+  const handleQuickAttackClick = useCallback(
+    (nodeId: string) => {
+      const n = stateRef.current.nodes[nodeId];
+      if (!n || n.ownerId === localIdRef.current || n.ownerId === 'isp') {
+        setSelectedNodeId(nodeId);
+        return;
+      }
+      setSelectedNodeId(nodeId);
+      handleAttack(nodeId, 'ddos');
+    },
+    [handleAttack]
+  );
+
+  const handleExecuteCli = useCallback(
+    (raw: string) => {
+      executeCliCommand(raw, {
+        getState: () => stateRef.current,
+        getPlayerId: () => localIdRef.current,
+        getSelectedNodeId: () => selectedIdRef.current,
+        selectNode: setSelectedNodeId,
+        focusNode,
+        launchAttack: handleAttack,
+        applyDefense: handleDefend,
+        buyNode: (t) => handlePlaceNode(t),
+        connectNodes: handleConnectNodes,
+        toggleBlockAsn: handleToggleBlockAsn,
+        addLog,
+        clearLogs: () => setLogs([]),
+      });
+    },
+    [addLog, focusNode, handleAttack, handleConnectNodes, handleDefend, handlePlaceNode, handleToggleBlockAsn]
+  );
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+      if (!joined) return;
+
+      if (e.key === 'Escape') {
+        setPlacingType(null);
+        setCableFromId(null);
+        setToolMode('select');
+        setPaletteOpen(false);
+      } else if (e.key === 'c' || e.key === 'C' || e.key === 'с' || e.key === 'С') {
+        setToolMode('cable');
+      } else if (e.key === 'a' || e.key === 'A' || e.key === 'ф' || e.key === 'Ф') {
+        setToolMode('attack');
+      } else if (e.key === '`' || e.key === '~' || e.key === 'ё' || e.key === 'Ё') {
+        e.preventDefault();
+        setTerminalOpen((o) => !o);
+      } else if (e.key === 'Home') {
+        focusMine();
+      } else if (e.key === 'Delete' && selectedIdRef.current) {
+        const n = stateRef.current.nodes[selectedIdRef.current];
+        if (n && n.ownerId === localIdRef.current) handleDeleteNode(n.id);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [focusMine, handleDeleteNode, joined]);
+
+  const st = stateRef.current;
+  const me = st.players[localPlayerId] ?? null;
+  const allPlayers = Object.values(st.players);
+  const selectedNode = selectedNodeId ? st.nodes[selectedNodeId] ?? null : null;
+  const selectedOwner = selectedNode ? st.players[selectedNode.ownerId] ?? null : null;
+
+  const modeBanner = placingType
+    ? `Кликните на сетке, чтобы разместить: ${NODE_BLUEPRINTS[placingType].name} ($${NODE_BLUEPRINTS[placingType].cost}) • Esc — отмена`
+    : toolMode === 'cable'
+    ? cableFromId
+      ? `Выберите второй узел для подключения кабеля • Esc — отмена`
+      : `Режим кабеля: кликните первый узел • Esc — отмена`
+    : toolMode === 'attack'
+    ? `Режим быстрой атаки: кликните по вражескому серверу (DDoS) • Esc — отмена`
+    : toolMode === 'delete'
+    ? `Режим удаления: кликните по своему узлу (+50% $) • Esc — отмена`
+    : null;
+
+  return (
+    <div className="app-shell">
+      <TopologyCanvas
+        stateRef={stateRef}
+        cameraRef={cameraRef}
+        localPlayerId={localPlayerId}
+        selectedNodeId={selectedNodeId}
+        toolMode={toolMode}
+        placingType={placingType}
+        cableFromId={cableFromId}
+        showMinimap={showMinimap && joined}
+        onSelectNode={setSelectedNodeId}
+        onNodeMoveEnd={handleNodeMoveEnd}
+        onPlaceNode={(type, x, y) => handlePlaceNode(type, x, y)}
+        onCableClick={handleCableClick}
+        onAttackClick={handleQuickAttackClick}
+        onDeleteClick={handleDeleteNode}
+      />
+
+      {joined && (
+        <>
+          <TopBar
+            me={me}
+            onlineCount={rtStatus.onlineCount}
+            totalPlayers={allPlayers.length}
+            mode={rtStatus.mode}
+            muted={muted}
+            onToggleMute={() => {
+              sfx.muted = !muted;
+              setMuted(!muted);
+            }}
+            onOpenIcons={() => setIconsModalOpen(true)}
+            onFocusMine={focusMine}
+          />
+
+          <LeftToolbar
+            toolMode={toolMode}
+            placingType={placingType}
+            paletteOpen={paletteOpen}
+            showMinimap={showMinimap}
+            terminalOpen={terminalOpen}
+            credits={me?.credits ?? 0}
+            onSetTool={(m) => {
+              setCableFromId(null);
+              setToolMode(m);
+            }}
+            onTogglePalette={() => setPaletteOpen((o) => !o)}
+            onPickPlacing={(t) => {
+              setPlacingType(t);
+              setToolMode('select');
+            }}
+            onZoomIn={() => {
+              cameraRef.current.zoom = Math.min(2.2, cameraRef.current.zoom * 1.2);
+            }}
+            onZoomOut={() => {
+              cameraRef.current.zoom = Math.max(0.22, cameraRef.current.zoom * 0.82);
+            }}
+            onFocusMine={focusMine}
+            onFitAll={() => focusCoords(0, 0, 0.42)}
+            onToggleMinimap={() => setShowMinimap((m) => !m)}
+            onToggleTerminal={() => setTerminalOpen((o) => !o)}
+            onOpenIcons={() => setIconsModalOpen(true)}
+          />
+
+          {modeBanner && <div className="mode-banner">{modeBanner}</div>}
+
+          <div className="killfeed">
+            {st.killFeed.slice(0, 4).map((kf) => (
+              <div key={kf.id} className="kf-item" style={{ borderLeftColor: kf.color }}>
+                {kf.text}
+              </div>
+            ))}
+          </div>
+
+          <Leaderboard
+            players={allPlayers}
+            localPlayerId={localPlayerId}
+            onSelectPlayer={(pid) => {
+              const target = st.players[pid];
+              if (target) focusCoords(target.zoneCenter.x, target.zoneCenter.y, 0.85);
+            }}
+          />
+
+          {selectedNode && (
+            <InspectorPanel
+              node={selectedNode}
+              owner={selectedOwner}
+              me={me}
+              onClose={() => setSelectedNodeId(null)}
+              onAttack={handleAttack}
+              onDefend={handleDefend}
+              onDelete={handleDeleteNode}
+              onToggleBlockAsn={handleToggleBlockAsn}
+            />
+          )}
+
+          <TerminalDrawer
+            open={terminalOpen}
+            logs={logs}
+            onToggle={() => setTerminalOpen((o) => !o)}
+            onExecute={handleExecuteCli}
+          />
+        </>
+      )}
+
+      {!joined && <JoinModal onJoin={handleJoin} />}
+
+      {iconsModalOpen && <IconStatusModal onClose={() => setIconsModalOpen(false)} />}
+    </div>
+  );
+}

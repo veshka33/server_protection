@@ -1,0 +1,862 @@
+import React, { useEffect, useRef } from 'react';
+import { NODE_BLUEPRINTS } from '../game/constants';
+import { getLoadedIcon } from '../game/icons';
+import { GameSnapshot, NetNode, NodeType, ToolMode } from '../game/types';
+
+export interface Camera {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+interface TopologyCanvasProps {
+  stateRef: React.MutableRefObject<GameSnapshot>;
+  cameraRef: React.MutableRefObject<Camera>;
+  localPlayerId: string;
+  selectedNodeId: string | null;
+  toolMode: ToolMode;
+  placingType: NodeType | null;
+  cableFromId: string | null;
+  showMinimap: boolean;
+  onSelectNode: (id: string | null) => void;
+  onNodeMoveEnd: (nodeId: string, x: number, y: number) => void;
+  onPlaceNode: (type: NodeType, x: number, y: number) => void;
+  onCableClick: (nodeId: string) => void;
+  onAttackClick: (nodeId: string) => void;
+  onDeleteClick: (nodeId: string) => void;
+}
+
+function getNodeVisualSize(type: NodeType): { w: number; h: number } {
+  if (type === 'cloud-isp') return { w: 128, h: 80 };
+  if (type === 'router') return { w: 66, h: 50 };
+  if (type === 'rack-server') return { w: 54, h: 64 };
+  if (type === 'web-server' || type === 'db-server' || type === 'dns-server') return { w: 52, h: 60 };
+  return { w: 54, h: 54 };
+}
+
+export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
+  stateRef,
+  cameraRef,
+  localPlayerId,
+  selectedNodeId,
+  toolMode,
+  placingType,
+  cableFromId,
+  showMinimap,
+  onSelectNode,
+  onNodeMoveEnd,
+  onPlaceNode,
+  onCableClick,
+  onAttackClick,
+  onDeleteClick,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hoverNodeIdRef = useRef<string | null>(null);
+  const dragRef = useRef<{
+    kind: 'none' | 'pan' | 'node';
+    startX: number;
+    startY: number;
+    origCamX: number;
+    origCamY: number;
+    nodeId?: string;
+    origNodeX?: number;
+    origNodeY?: number;
+    moved: boolean;
+  }>({ kind: 'none', startX: 0, startY: 0, origCamX: 0, origCamY: 0, moved: false });
+  const pointerWorldRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+
+  // Latest props stored in refs so RAF loop stays smooth without re-subscribing
+  const propsRef = useRef({
+    localPlayerId,
+    selectedNodeId,
+    toolMode,
+    placingType,
+    cableFromId,
+    showMinimap,
+  });
+  propsRef.current = {
+    localPlayerId,
+    selectedNodeId,
+    toolMode,
+    placingType,
+    cableFromId,
+    showMinimap,
+  };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const screenToWorld = (sx: number, sy: number) => {
+      const rect = canvas.getBoundingClientRect();
+      const cam = cameraRef.current;
+      return {
+        x: (sx - rect.width / 2) / cam.zoom + cam.x,
+        y: (sy - rect.height / 2) / cam.zoom + cam.y,
+      };
+    };
+
+    const hitTestNode = (wx: number, wy: number): NetNode | null => {
+      const nodes = Object.values(stateRef.current.nodes);
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const n = nodes[i];
+        const sz = getNodeVisualSize(n.type);
+        const rx = sz.w * 0.56;
+        const ry = sz.h * 0.56;
+        if (Math.abs(wx - n.x) <= rx && Math.abs(wy - n.y) <= ry) {
+          return n;
+        }
+      }
+      return null;
+    };
+
+    const drawGrid = (w: number, h: number) => {
+      const cam = cameraRef.current;
+      ctx.fillStyle = '#1f272e';
+      ctx.fillRect(0, 0, w, h);
+
+      const stepMinor = 28 * cam.zoom;
+      const stepMajor = stepMinor * 5;
+      if (stepMinor >= 8) {
+        ctx.strokeStyle = 'rgba(203, 213, 225, 0.045)';
+        ctx.lineWidth = 1;
+        const offX = ((-cam.x * cam.zoom + w / 2) % stepMinor + stepMinor) % stepMinor;
+        const offY = ((-cam.y * cam.zoom + h / 2) % stepMinor + stepMinor) % stepMinor;
+        ctx.beginPath();
+        for (let x = offX; x < w; x += stepMinor) {
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, h);
+        }
+        for (let y = offY; y < h; y += stepMinor) {
+          ctx.moveTo(0, y);
+          ctx.lineTo(w, y);
+        }
+        ctx.stroke();
+      }
+
+      if (stepMajor >= 20) {
+        ctx.strokeStyle = 'rgba(203, 213, 225, 0.095)';
+        ctx.lineWidth = 1;
+        const offX = ((-cam.x * cam.zoom + w / 2) % stepMajor + stepMajor) % stepMajor;
+        const offY = ((-cam.y * cam.zoom + h / 2) % stepMajor + stepMajor) % stepMajor;
+        ctx.beginPath();
+        for (let x = offX; x < w; x += stepMajor) {
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, h);
+        }
+        for (let y = offY; y < h; y += stepMajor) {
+          ctx.moveTo(0, y);
+          ctx.lineTo(w, y);
+        }
+        ctx.stroke();
+      }
+    };
+
+    const drawZones = (state: GameSnapshot, zoom: number, myId: string) => {
+      // Central ISP Backbone dashed cloud ring
+      ctx.save();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.045)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.ellipse(0, 10, 215, 165, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = '700 13px "JetBrains Mono", monospace';
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.6)';
+      ctx.textAlign = 'center';
+      ctx.fillText('INTERNET BACKBONE • BGP CORE', 0, -135);
+      ctx.restore();
+
+      // Player Autonomous System dashed circles (like OSPF/VLAN zones in EVE-NG)
+      for (const p of Object.values(state.players)) {
+        const isMe = p.id === myId;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(p.zoneCenter.x, p.zoneCenter.y, p.zoneRadius, 0, Math.PI * 2);
+        ctx.fillStyle = isMe ? `${p.color}12` : `${p.color}0a`;
+        ctx.fill();
+        ctx.strokeStyle = isMe ? `${p.color}cc` : `${p.color}66`;
+        ctx.lineWidth = isMe ? 2.4 : 1.7;
+        ctx.setLineDash([9, 6]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Zone floating EVE-NG label pill
+        const label = `${isMe ? '★ ' : ''}AS${p.asn} • ${p.nickname}${p.isBot ? ' [AI]' : ''}`;
+        const sub = `${p.subnet} • ${Math.floor(p.score)} pts`;
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        const tw = Math.max(ctx.measureText(label).width, 130);
+        const lx = p.zoneCenter.x;
+        const ly = p.zoneCenter.y - p.zoneRadius - 14;
+        if (zoom > 0.28) {
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+          ctx.strokeStyle = isMe ? p.color : `${p.color}88`;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.roundRect(lx - tw / 2 - 12, ly - 17, tw + 24, 34, 7);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.fillStyle = isMe ? '#f8fafc' : '#e2e8f0';
+          ctx.textAlign = 'center';
+          ctx.fillText(label, lx, ly - 3);
+          ctx.font = '500 10px "JetBrains Mono", monospace';
+          ctx.fillStyle = p.color;
+          ctx.fillText(sub, lx, ly + 11);
+        }
+        ctx.restore();
+      }
+    };
+
+    const drawPortBadge = (x: number, y: number, text: string, color: string) => {
+      ctx.font = '600 8.5px "JetBrains Mono", monospace';
+      const w = ctx.measureText(text).width + 6;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.roundRect(x - w / 2, y - 6, w, 12, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#e2e8f0';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, x, y + 0.5);
+    };
+
+    const drawLinks = (state: GameSnapshot, zoom: number) => {
+      for (const l of Object.values(state.links)) {
+        const a = state.nodes[l.sourceId];
+        const b = state.nodes[l.targetId];
+        if (!a || !b) continue;
+
+        const congested = l.loadPct > 45;
+        const down = a.isolated || b.isolated;
+
+        let color = '#93c5fd';
+        let width = 2;
+        let dashed: number[] = [];
+
+        if (l.kind === 'serial') {
+          color = congested ? '#ef4444' : '#f59e0b';
+          width = 2.2;
+          dashed = congested ? [6, 4] : [];
+        } else if (l.kind === 'fiber') {
+          color = congested ? '#fb923c' : '#34d399';
+          width = 2.4;
+        } else if (l.kind === 'tunnel') {
+          color = '#a78bfa';
+          width = 2;
+          dashed = [7, 5];
+        } else if (l.kind === 'backbone') {
+          color = 'rgba(186, 230, 253, 0.55)';
+          width = 3.2;
+          dashed = [6, 4];
+        } else if (congested) {
+          color = '#f97316';
+        }
+        if (down) {
+          color = '#64748b';
+          dashed = [4, 5];
+        }
+
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.setLineDash(dashed);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+
+        // PortChannel double-line effect for fiber links (EVE-NG vibe)
+        if (l.kind === 'fiber' && !down && zoom > 0.5) {
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const len = Math.hypot(dx, dy) || 1;
+          const ox = (-dy / len) * 2.5;
+          const oy = (dx / len) * 2.5;
+          ctx.globalAlpha = 0.45;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(a.x + ox, a.y + oy);
+          ctx.lineTo(b.x + ox, b.y + oy);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        ctx.restore();
+
+        // Draw authentic EVE-NG interface badges when zoomed in
+        if (zoom >= 0.68 && l.kind !== 'backbone') {
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const len = Math.hypot(dx, dy);
+          if (len > 86) {
+            const off = Math.min(44, len * 0.28);
+            const sx = a.x + (dx / len) * off;
+            const sy = a.y + (dy / len) * off;
+            const tx = b.x - (dx / len) * off;
+            const ty = b.y - (dy / len) * off;
+            drawPortBadge(sx, sy, l.sourcePort, down ? '#f59e0b' : color);
+            drawPortBadge(tx, ty, l.targetPort, down ? '#f59e0b' : color);
+          }
+        }
+      }
+
+      // Live cable preview while wiring
+      if (propsRef.current.toolMode === 'cable' && propsRef.current.cableFromId) {
+        const src = state.nodes[propsRef.current.cableFromId];
+        if (src) {
+          ctx.save();
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 2.2;
+          ctx.setLineDash([6, 4]);
+          ctx.beginPath();
+          ctx.moveTo(src.x, src.y);
+          ctx.lineTo(pointerWorldRef.current.x, pointerWorldRef.current.y);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    };
+
+    const drawPackets = (state: GameSnapshot) => {
+      for (const p of state.packets) {
+        if (p.progress < 0) continue;
+        const a = state.nodes[p.route[p.segmentIndex]];
+        const b = state.nodes[p.route[p.segmentIndex + 1]];
+        if (!a || !b) continue;
+        const x = a.x + (b.x - a.x) * p.progress;
+        const y = a.y + (b.y - a.y) * p.progress;
+
+        const isTraffic = p.type === 'traffic';
+        ctx.save();
+        if (isTraffic) {
+          ctx.fillStyle = p.color;
+          ctx.globalAlpha = 0.72;
+          ctx.beginPath();
+          ctx.arc(x, y, 2.7, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.shadowColor = p.color;
+          ctx.shadowBlur = 12;
+          ctx.fillStyle = p.color;
+          if (p.type === 'sqli' || p.type === 'exploit') {
+            ctx.translate(x, y);
+            ctx.rotate(Math.PI / 4);
+            ctx.fillRect(-4.5, -4.5, 9, 9);
+          } else if (p.type === 'scan') {
+            ctx.strokeStyle = p.color;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(x, y, 5, 0, Math.PI * 2);
+            ctx.stroke();
+          } else {
+            ctx.beginPath();
+            ctx.arc(x, y, p.type === 'hijack' ? 6 : 4.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+
+          if (p.label) {
+            ctx.save();
+            ctx.font = '700 9px "JetBrains Mono", monospace';
+            ctx.fillStyle = p.color;
+            ctx.textAlign = 'center';
+            ctx.fillText(p.label, x, y - 10);
+            ctx.restore();
+          }
+        }
+        ctx.restore();
+      }
+    };
+
+    const drawRipples = (state: GameSnapshot) => {
+      for (const r of state.ripples) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, r.life * 0.75);
+        ctx.strokeStyle = r.color;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(r.x, r.y, r.radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    };
+
+    const drawNodes = (state: GameSnapshot, zoom: number) => {
+      const { selectedNodeId: selId, localPlayerId: myId, cableFromId: cFrom, toolMode: mode } = propsRef.current;
+      const hoverId = hoverNodeIdRef.current;
+
+      for (const n of Object.values(state.nodes)) {
+        const bp = NODE_BLUEPRINTS[n.type];
+        const sz = getNodeVisualSize(n.type);
+        const owner = state.players[n.ownerId];
+        const isSel = n.id === selId;
+        const isHover = n.id === hoverId;
+        const isCableSrc = n.id === cFrom;
+        const isMe = n.ownerId === myId;
+        const isIsp = n.ownerId === 'isp';
+        const recentlyHit = Date.now() - n.lastHitAt < 450;
+
+        ctx.save();
+
+        // Selection / hover / attack halo
+        if (isSel || isHover || isCableSrc || recentlyHit) {
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, Math.max(sz.w, sz.h) * 0.62, 0, Math.PI * 2);
+          ctx.strokeStyle = recentlyHit
+            ? '#ef4444'
+            : isCableSrc
+            ? '#38bdf8'
+            : mode === 'attack' && !isMe && !isIsp
+            ? '#f87171'
+            : isSel
+            ? '#38bdf8'
+            : 'rgba(226, 232, 240, 0.45)';
+          ctx.lineWidth = isSel || recentlyHit ? 2.5 : 1.5;
+          ctx.fillStyle = recentlyHit
+            ? 'rgba(239, 68, 68, 0.16)'
+            : isSel
+            ? 'rgba(56, 189, 248, 0.14)'
+            : 'rgba(255,255,255,0.04)';
+          ctx.fill();
+          ctx.stroke();
+        }
+
+        // DDoS congestion ring
+        if (!isIsp && n.ddosLoad > 18) {
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, Math.max(sz.w, sz.h) * 0.56, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(249, 115, 22, ${Math.min(0.9, n.ddosLoad / 100)})`;
+          ctx.lineWidth = 2.5;
+          ctx.setLineDash([4, 4]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // Draw crisp PNG (or SVG fallback) icon with subtle shadow so white router pops cleanly
+        const loaded = getLoadedIcon(n.type);
+        if (loaded && loaded.img.complete && loaded.img.naturalWidth > 0) {
+          const ratio = loaded.img.naturalWidth / loaded.img.naturalHeight;
+          let dw = sz.w;
+          let dh = dw / ratio;
+          if (dh > sz.h) {
+            dh = sz.h;
+            dw = dh * ratio;
+          }
+          ctx.save();
+          if (n.isolated) ctx.globalAlpha = 0.45;
+          ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+          ctx.shadowBlur = 9;
+          ctx.shadowOffsetY = 3;
+          ctx.drawImage(loaded.img, n.x - dw / 2, n.y - dh / 2, dw, dh);
+          ctx.restore();
+        } else {
+          ctx.fillStyle = bp.accent;
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, 18, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Patch badge (v1/v2/v3) & isolated badge
+        if (!isIsp && zoom > 0.5) {
+          if (n.patchLevel > 0) {
+            ctx.fillStyle = '#065f46';
+            ctx.strokeStyle = '#34d399';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.roundRect(n.x + sz.w * 0.22, n.y - sz.h * 0.46, 20, 13, 3);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#d1fae5';
+            ctx.font = '700 8.5px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(`v${n.patchLevel}`, n.x + sz.w * 0.22 + 10, n.y - sz.h * 0.46 + 7);
+          }
+          if (n.isolated) {
+            ctx.fillStyle = '#78350f';
+            ctx.strokeStyle = '#fbbf24';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.roundRect(n.x - 24, n.y - sz.h * 0.48 - 2, 48, 13, 3);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#fef3c7';
+            ctx.font = '700 8px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('SHUTDOWN', n.x, n.y - sz.h * 0.48 + 5);
+          }
+          if (n.compromised) {
+            ctx.fillStyle = '#7f1d1d';
+            ctx.strokeStyle = '#ef4444';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.roundRect(n.x - 24, n.y - sz.h * 0.48 - 2, 48, 13, 3);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#fecaca';
+            ctx.font = '700 8px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('BREACHED', n.x, n.y - sz.h * 0.48 + 5);
+          }
+        }
+
+        // EVE-NG style status triangle + node name & IP below
+        if (zoom > 0.35) {
+          const textY = n.y + sz.h * 0.52 + 8;
+          ctx.font = '700 10.5px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          const statusDot = n.isolated ? '#fbbf24' : n.compromised ? '#ef4444' : '#34d399';
+          const nameWidth = ctx.measureText(n.label).width;
+          // dark text backing
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+          ctx.beginPath();
+          ctx.roundRect(n.x - nameWidth / 2 - 11, textY - 7, nameWidth + 19, 14, 3);
+          ctx.fill();
+
+          ctx.fillStyle = statusDot;
+          ctx.beginPath();
+          ctx.moveTo(n.x - nameWidth / 2 - 7, textY - 3.5);
+          ctx.lineTo(n.x - nameWidth / 2 - 2, textY);
+          ctx.lineTo(n.x - nameWidth / 2 - 7, textY + 3.5);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.fillStyle = '#f1f5f9';
+          ctx.fillText(n.label, n.x + 3, textY + 0.5);
+
+          if (zoom > 0.6) {
+            ctx.font = '500 9px "JetBrains Mono", monospace';
+            ctx.fillStyle = owner ? owner.color : '#94a3b8';
+            ctx.fillText(n.ip, n.x, textY + 12.5);
+          }
+
+          // Compact HP / Shield bar for players' nodes
+          if (!isIsp && (isMe || n.discoveredBy.includes(myId) || n.hp < n.maxHp || zoom > 0.75)) {
+            const bw = 46;
+            const bx = n.x - bw / 2;
+            const by = textY + (zoom > 0.6 ? 19 : 10);
+            ctx.fillStyle = 'rgba(9, 14, 20, 0.9)';
+            ctx.fillRect(bx, by, bw, 4);
+            const hpPct = Math.max(0, Math.min(1, n.hp / n.maxHp));
+            ctx.fillStyle = hpPct > 0.5 ? '#34d399' : hpPct > 0.25 ? '#fbbf24' : '#ef4444';
+            ctx.fillRect(bx, by, bw * hpPct, 4);
+            if (n.maxShield > 0 && n.shield > 0) {
+              const shPct = Math.max(0, Math.min(1, n.shield / n.maxShield));
+              ctx.fillStyle = '#38bdf8';
+              ctx.fillRect(bx, by + 4.5, bw * shPct, 2);
+            }
+          }
+        }
+
+        ctx.restore();
+      }
+
+      // Ghost preview when placing a new node
+      if (propsRef.current.placingType) {
+        const pt = pointerWorldRef.current;
+        const bp = NODE_BLUEPRINTS[propsRef.current.placingType];
+        const loaded = getLoadedIcon(propsRef.current.placingType);
+        ctx.save();
+        ctx.globalAlpha = 0.7;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 32, 0, Math.PI * 2);
+        ctx.strokeStyle = bp.accent;
+        ctx.setLineDash([5, 4]);
+        ctx.stroke();
+        if (loaded && loaded.img.complete && loaded.img.naturalWidth > 0) {
+          ctx.drawImage(loaded.img, pt.x - 24, pt.y - 24, 48, 48);
+        }
+        ctx.restore();
+      }
+    };
+
+    const drawFloatingTexts = (state: GameSnapshot) => {
+      for (const ft of state.floatingTexts) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, ft.life);
+        ctx.font = '800 12px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+        ctx.lineWidth = 3;
+        ctx.strokeText(ft.text, ft.x, ft.y);
+        ctx.fillStyle = ft.color;
+        ctx.fillText(ft.text, ft.x, ft.y);
+        ctx.restore();
+      }
+    };
+
+    const drawMinimap = (state: GameSnapshot, w: number, h: number) => {
+      if (!propsRef.current.showMinimap) return;
+      const mw = 148;
+      const mh = 112;
+      const mx = w - mw - 12;
+      const my = h - mh - 42;
+      const worldSpan = 2600;
+      const scale = Math.min(mw, mh) / worldSpan;
+      const cx = mx + mw / 2;
+      const cy = my + mh / 2;
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(13, 18, 24, 0.88)';
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(mx, my, mw, mh, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      // ISP core dot
+      ctx.fillStyle = '#cbd5e1';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Players
+      for (const p of Object.values(state.players)) {
+        const px = cx + p.zoneCenter.x * scale;
+        const py = cy + p.zoneCenter.y * scale;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(px, py, p.id === propsRef.current.localPlayerId ? 5 : 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        if (p.id === propsRef.current.localPlayerId) {
+          ctx.strokeStyle = '#fff';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      }
+
+      // Camera viewport rectangle
+      const cam = cameraRef.current;
+      const vw = (w / cam.zoom) * scale;
+      const vh = (h / cam.zoom) * scale;
+      const vx = cx + cam.x * scale - vw / 2;
+      const vy = cy + cam.y * scale - vh / 2;
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.8)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(
+        Math.max(mx + 2, vx),
+        Math.max(my + 2, vy),
+        Math.min(mw - 4, vw),
+        Math.min(mh - 4, vh)
+      );
+      ctx.restore();
+    };
+
+    // Mouse / wheel interactions
+    const onPointerDown = (e: MouseEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+
+      // Check minimap click jump
+      if (propsRef.current.showMinimap) {
+        const mw = 148;
+        const mh = 112;
+        const mx = rect.width - mw - 12;
+        const my = rect.height - mh - 42;
+        if (sx >= mx && sx <= mx + mw && sy >= my && sy <= my + mh) {
+          const scale = Math.min(mw, mh) / 2600;
+          cameraRef.current.x = (sx - (mx + mw / 2)) / scale;
+          cameraRef.current.y = (sy - (my + mh / 2)) / scale;
+          return;
+        }
+      }
+
+      const wpt = screenToWorld(sx, sy);
+      pointerWorldRef.current = wpt;
+
+      if (propsRef.current.placingType) {
+        onPlaceNode(propsRef.current.placingType, wpt.x, wpt.y);
+        return;
+      }
+
+      const hit = hitTestNode(wpt.x, wpt.y);
+      const mode = propsRef.current.toolMode;
+
+      if (e.button === 1 || e.button === 2) {
+        dragRef.current = {
+          kind: 'pan',
+          startX: sx,
+          startY: sy,
+          origCamX: cameraRef.current.x,
+          origCamY: cameraRef.current.y,
+          moved: false,
+        };
+        return;
+      }
+
+      if (hit) {
+        if (mode === 'cable') {
+          onCableClick(hit.id);
+          return;
+        }
+        if (mode === 'attack') {
+          onAttackClick(hit.id);
+          return;
+        }
+        if (mode === 'delete') {
+          onDeleteClick(hit.id);
+          return;
+        }
+        onSelectNode(hit.id);
+        if (hit.ownerId === propsRef.current.localPlayerId) {
+          dragRef.current = {
+            kind: 'node',
+            startX: sx,
+            startY: sy,
+            origCamX: cameraRef.current.x,
+            origCamY: cameraRef.current.y,
+            nodeId: hit.id,
+            origNodeX: hit.x,
+            origNodeY: hit.y,
+            moved: false,
+          };
+          return;
+        }
+      }
+
+      // Pan background
+      dragRef.current = {
+        kind: 'pan',
+        startX: sx,
+        startY: sy,
+        origCamX: cameraRef.current.x,
+        origCamY: cameraRef.current.y,
+        moved: false,
+      };
+    };
+
+    const onPointerMove = (e: MouseEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const wpt = screenToWorld(sx, sy);
+      pointerWorldRef.current = wpt;
+
+      const drag = dragRef.current;
+      if (drag.kind === 'pan') {
+        const dx = sx - drag.startX;
+        const dy = sy - drag.startY;
+        if (Math.hypot(dx, dy) > 3) drag.moved = true;
+        cameraRef.current.x = drag.origCamX - dx / cameraRef.current.zoom;
+        cameraRef.current.y = drag.origCamY - dy / cameraRef.current.zoom;
+      } else if (drag.kind === 'node' && drag.nodeId) {
+        const dx = sx - drag.startX;
+        const dy = sy - drag.startY;
+        if (Math.hypot(dx, dy) > 3) drag.moved = true;
+        const n = stateRef.current.nodes[drag.nodeId];
+        if (n && drag.origNodeX !== undefined && drag.origNodeY !== undefined) {
+          n.x = Math.round(drag.origNodeX + dx / cameraRef.current.zoom);
+          n.y = Math.round(drag.origNodeY + dy / cameraRef.current.zoom);
+        }
+      } else {
+        const hit = hitTestNode(wpt.x, wpt.y);
+        hoverNodeIdRef.current = hit ? hit.id : null;
+        canvas.style.cursor = propsRef.current.placingType
+          ? 'copy'
+          : hit
+          ? propsRef.current.toolMode === 'attack'
+            ? 'crosshair'
+            : propsRef.current.toolMode === 'cable'
+            ? 'cell'
+            : propsRef.current.toolMode === 'delete'
+            ? 'not-allowed'
+            : 'pointer'
+          : 'grab';
+      }
+    };
+
+    const onPointerUp = () => {
+      const drag = dragRef.current;
+      if (drag.kind === 'node' && drag.nodeId && drag.moved) {
+        const n = stateRef.current.nodes[drag.nodeId];
+        if (n) onNodeMoveEnd(n.id, n.x, n.y);
+      } else if (drag.kind === 'pan' && !drag.moved) {
+        onSelectNode(null);
+      }
+      dragRef.current.kind = 'none';
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const cam = cameraRef.current;
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      cam.zoom = Math.max(0.22, Math.min(2.2, cam.zoom * factor));
+    };
+
+    const onCtx = (e: MouseEvent) => e.preventDefault();
+
+    canvas.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('mousemove', onPointerMove);
+    window.addEventListener('mouseup', onPointerUp);
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    canvas.addEventListener('contextmenu', onCtx);
+
+    let rafId = 0;
+    const render = () => {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const targetW = Math.max(1, Math.floor(rect.width * dpr));
+      const targetH = Math.max(1, Math.floor(rect.height * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const w = rect.width;
+      const h = rect.height;
+      const cam = cameraRef.current;
+      const state = stateRef.current;
+
+      drawGrid(w, h);
+
+      ctx.save();
+      ctx.translate(w / 2, h / 2);
+      ctx.scale(cam.zoom, cam.zoom);
+      ctx.translate(-cam.x, -cam.y);
+
+      drawZones(state, cam.zoom, propsRef.current.localPlayerId);
+      drawLinks(state, cam.zoom);
+      drawRipples(state);
+      drawPackets(state);
+      drawNodes(state, cam.zoom);
+      drawFloatingTexts(state);
+
+      ctx.restore();
+
+      drawMinimap(state, w, h);
+
+      rafId = requestAnimationFrame(render);
+    };
+
+    rafId = requestAnimationFrame(render);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('mousemove', onPointerMove);
+      window.removeEventListener('mouseup', onPointerUp);
+      canvas.removeEventListener('wheel', onWheel);
+      canvas.removeEventListener('contextmenu', onCtx);
+    };
+  }, [stateRef, cameraRef, onSelectNode, onNodeMoveEnd, onPlaceNode, onCableClick, onAttackClick, onDeleteClick]);
+
+  return (
+    <div className="canvas-stage">
+      <canvas ref={canvasRef} />
+    </div>
+  );
+};
