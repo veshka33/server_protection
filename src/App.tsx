@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { DefeatModal } from './components/DefeatModal';
 import { IconStatusModal } from './components/IconStatusModal';
 import { InspectorPanel } from './components/InspectorPanel';
 import { JoinModal } from './components/JoinModal';
 import { Leaderboard } from './components/Leaderboard';
 import { LeftToolbar } from './components/LeftToolbar';
+import { TaskState, TasksWindow } from './components/TasksWindow';
 import { TerminalDrawer } from './components/TerminalDrawer';
+import { ThreatToast } from './components/ThreatToast';
 import { Camera, TopologyCanvas } from './components/TopologyCanvas';
 import { TopBar } from './components/TopBar';
 import { executeCliCommand } from './game/cli';
@@ -18,8 +21,11 @@ import {
   createInitialState,
   deleteLinkSafe,
   deleteNodeSafe,
+  getActiveAttackCount,
+  getMaxConcurrentAttacks,
   getTimeStamp,
   launchAttackPackets,
+  previewAttackOutcome,
   recomputePlayerStats,
   spawnBots,
   stepBots,
@@ -28,13 +34,16 @@ import {
 import { sfx } from './game/sound';
 import { createLink, generateStarterAS, makeId } from './game/topologyGen';
 import {
+  AclRule,
   AttackType,
   DefenseType,
   GameSnapshot,
+  IncomingThreat,
   LogEntry,
   NetEvent,
   NetLink,
   NetNode,
+  NodeService,
   NodeType,
   PlayerAS,
   ToolMode,
@@ -53,8 +62,20 @@ export default function App() {
   const [iconsModalOpen, setIconsModalOpen] = useState(false);
   const [muted, setMuted] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [hoveredAttack, setHoveredAttack] = useState<AttackType | null>(null);
+  const [latestThreat, setLatestThreat] = useState<IncomingThreat | null>(null);
+  const [tasksOpen, setTasksOpen] = useState(true);
+  const [tasks, setTasks] = useState<TaskState>({
+    scannedEnemy: false,
+    defendedNode: false,
+    tacticalHit: false,
+  });
   const [, setHudTick] = useState(0);
   const [, setIconVersion] = useState(0);
+  const cooldownsRef = useRef<Partial<Record<AttackType, number>>>({});
+  const seenIncomingKeysRef = useRef<Set<string>>(new Set());
+  const tasksRef = useRef<TaskState>(tasks);
+  tasksRef.current = tasks;
   const [rtStatus, setRtStatus] = useState<{
     mode: RealtimeMode;
     onlineCount: number;
@@ -239,6 +260,25 @@ export default function App() {
           }
           break;
         }
+        case 'node_config': {
+          const { nodeId, aclRules, aclDefaultAction, services } = payload as {
+            nodeId: string;
+            aclRules?: AclRule[];
+            aclDefaultAction?: 'permit' | 'deny';
+            services?: NodeService[];
+          };
+          const n = st.nodes[nodeId];
+          if (n && n.ownerId !== myId) {
+            if (aclRules) n.aclRules = aclRules;
+            if (aclDefaultAction) n.aclDefaultAction = aclDefaultAction;
+            if (services) {
+              n.services = services;
+              n.openPorts = services.filter((s) => s.enabled).map((s) => s.port);
+            }
+            recomputePlayerStats(st, n.ownerId);
+          }
+          break;
+        }
         case 'node_delete': {
           const { nodeId, deletedLinkIds } = payload as { nodeId: string; deletedLinkIds?: string[] };
           delete st.nodes[nodeId];
@@ -410,6 +450,35 @@ export default function App() {
           stepBots(stateRef.current, localIdRef.current, addLog);
         }
 
+        // Detect new incoming attack waves against our AS and surface 1-click ThreatToast
+        const myIdNow = localIdRef.current;
+        for (const pkt of stateRef.current.packets) {
+          if (pkt.targetOwnerId !== myIdNow || pkt.ownerId === myIdNow) continue;
+          if (pkt.type === 'traffic' || pkt.type === 'defense' || pkt.type === 'alert' || pkt.type === 'scan') continue;
+          const targetId = pkt.route[pkt.route.length - 1];
+          const bucket = Math.floor(Date.now() / 6000);
+          const key = `${pkt.ownerId}:${targetId}:${pkt.type}:${bucket}`;
+          if (seenIncomingKeysRef.current.has(key)) continue;
+          seenIncomingKeysRef.current.add(key);
+          if (seenIncomingKeysRef.current.size > 60) {
+            seenIncomingKeysRef.current.clear();
+          }
+          const attacker = stateRef.current.players[pkt.ownerId];
+          const targetNode = stateRef.current.nodes[targetId];
+          if (attacker && targetNode) {
+            setLatestThreat({
+              id: key,
+              attackerId: attacker.id,
+              attackerName: attacker.nickname,
+              attackerAsn: attacker.asn,
+              targetNodeId: targetNode.id,
+              targetLabel: targetNode.label,
+              attackType: pkt.type,
+              timestamp: Date.now(),
+            });
+          }
+        }
+
         // Periodic stats sync & self-healing room discovery in online mode
         syncAcc += dt;
         if (syncAcc >= 5) {
@@ -443,6 +512,23 @@ export default function App() {
     return () => window.clearInterval(simTimer);
   }, [joined, addLog]);
 
+  const completeTask = useCallback(
+    (key: keyof TaskState, label: string) => {
+      if (tasksRef.current[key]) return;
+      const next = { ...tasksRef.current, [key]: true };
+      tasksRef.current = next;
+      setTasks(next);
+      const me = stateRef.current.players[localIdRef.current];
+      if (me) me.credits += 80;
+      addLog('ok', `[TASK COMPLETE] ${label} — награда +$80!`);
+      sfx.defend();
+      if (next.scannedEnemy && next.defendedNode && next.tacticalHit) {
+        window.setTimeout(() => setTasksOpen(false), 3000);
+      }
+    },
+    [addLog]
+  );
+
   // Action handlers
   const handleAttack = useCallback(
     (targetNodeId: string, type: AttackType) => {
@@ -451,16 +537,46 @@ export default function App() {
       const me = st.players[pid];
       const spec = ATTACK_SPECS[type];
       if (!me) return;
+
+      const cdEnd = cooldownsRef.current[type] ?? 0;
+      const cdLeft = cdEnd - Date.now();
+      if (cdLeft > 0) {
+        addLog('warn', `${spec.label} на перезарядке ещё ${(cdLeft / 1000).toFixed(1)}с.`);
+        return;
+      }
+
+      if (type !== 'scan') {
+        const active = getActiveAttackCount(st, pid);
+        const maxSlots = getMaxConcurrentAttacks(st, pid);
+        if (active >= maxSlots) {
+          addLog('warn', `Все атакующие слоты заняты (${active}/${maxSlots}). Постройте ещё BOT PC или дождитесь удара.`);
+          return;
+        }
+      }
+
       if (me.credits < spec.cost) {
         addLog('warn', `Недостаточно средств для ${spec.label}: нужно $${spec.cost}.`);
         return;
       }
+
+      const target = st.nodes[targetNodeId];
+      const wasScanned = Boolean(target && target.discoveredBy.includes(pid));
       const res = launchAttackPackets(st, pid, targetNodeId, type, pid, addLog);
       if (!res.ok) {
         addLog('warn', res.error ?? 'Атака невозможна.');
         return;
       }
       me.credits -= spec.cost;
+      cooldownsRef.current[type] = Date.now() + spec.cooldownSec * 1000;
+
+      if (type === 'scan') {
+        completeTask('scannedEnemy', 'Разведка nmap выполнена');
+      } else if (wasScanned) {
+        completeTask('tacticalHit', 'Тактическая атака по просканированному узлу');
+      } else if (target) {
+        addLog('warn', `[BLIND FIRE] ${target.label} не просканирован! Урон −45% (сначала запустите nmap).`);
+      }
+
       transportRef.current?.send('attack_launch', {
         attackerId: pid,
         targetNodeId,
@@ -468,7 +584,7 @@ export default function App() {
       });
       setHudTick((t) => t + 1);
     },
-    [addLog]
+    [addLog, completeTask]
   );
 
   const handleDefend = useCallback(
@@ -480,10 +596,13 @@ export default function App() {
         addLog('warn', res.message);
         return;
       }
+      if (action === 'patch' || action === 'firewall-boost') {
+        completeTask('defendedNode', 'Защита узла усилена');
+      }
       transportRef.current?.send('defense_action', { playerId: pid, nodeId, action });
       setHudTick((t) => t + 1);
     },
-    [addLog]
+    [addLog, completeTask]
   );
 
   const handlePlaceNode = useCallback(
@@ -497,13 +616,16 @@ export default function App() {
       }
       sfx.deploy();
       addLog('ok', `Развёрнут ${res.node.label} (${NODE_BLUEPRINTS[type].name}) • IP ${res.node.ip}`);
+      if (type === 'firewall' || type === 'ids-ips' || type === 'load-balancer' || type === 'vpn-gateway' || type === 'honeypot') {
+        completeTask('defendedNode', 'Построен узел защиты');
+      }
       setSelectedNodeId(res.node.id);
       setPlacingType(null);
       transportRef.current?.send('node_upsert', { node: res.node });
       if (res.link) transportRef.current?.send('link_upsert', { link: res.link });
       setHudTick((t) => t + 1);
     },
-    [addLog]
+    [addLog, completeTask]
   );
 
   const handleConnectNodes = useCallback(
@@ -623,6 +745,86 @@ export default function App() {
     [addLog]
   );
 
+  const syncNodeConfig = useCallback((node: NetNode) => {
+    recomputePlayerStats(stateRef.current, node.ownerId);
+    transportRef.current?.send('node_config', {
+      nodeId: node.id,
+      aclRules: node.aclRules,
+      aclDefaultAction: node.aclDefaultAction,
+      services: node.services,
+    });
+    setHudTick((t) => t + 1);
+  }, []);
+
+  const handleAddAclRule = useCallback(
+    (nodeId: string, rule: Omit<AclRule, 'id'>) => {
+      const node = stateRef.current.nodes[nodeId];
+      if (!node || node.ownerId !== localIdRef.current) return;
+      const fullRule: AclRule = { ...rule, id: makeId('acl') };
+      node.aclRules = [...node.aclRules, fullRule];
+      sfx.defend();
+      addLog(
+        'ok',
+        `[ACL] ${node.label} +#${node.aclRules.length}: ${fullRule.action.toUpperCase()} ${fullRule.protocol}/${fullRule.port} ← ${fullRule.source}`
+      );
+      completeTask('defendedNode', 'Добавлено ACL-правило');
+      syncNodeConfig(node);
+    },
+    [addLog, completeTask, syncNodeConfig]
+  );
+
+  const handleDeleteAclRule = useCallback(
+    (nodeId: string, index1Based: number) => {
+      const node = stateRef.current.nodes[nodeId];
+      if (!node || node.ownerId !== localIdRef.current) return;
+      const idx = index1Based - 1;
+      if (idx < 0 || idx >= node.aclRules.length) {
+        addLog('warn', `Правило #${index1Based} не найдено на ${node.label}.`);
+        return;
+      }
+      node.aclRules = node.aclRules.filter((_, i) => i !== idx);
+      sfx.click();
+      addLog('system', `[ACL] ${node.label}: удалено правило #${index1Based}`);
+      syncNodeConfig(node);
+    },
+    [addLog, syncNodeConfig]
+  );
+
+  const handleSetAclDefault = useCallback(
+    (nodeId: string, action: 'permit' | 'deny') => {
+      const node = stateRef.current.nodes[nodeId];
+      if (!node || node.ownerId !== localIdRef.current) return;
+      node.aclDefaultAction = action;
+      sfx.defend();
+      addLog('system', `[ACL] ${node.label}: политика по умолчанию → ${action.toUpperCase()}`);
+      completeTask('defendedNode', 'Настроена политика ACL по умолчанию');
+      syncNodeConfig(node);
+    },
+    [addLog, completeTask, syncNodeConfig]
+  );
+
+  const handleToggleServicePort = useCallback(
+    (nodeId: string, port: number, explicitEnabled?: boolean) => {
+      const node = stateRef.current.nodes[nodeId];
+      if (!node || node.ownerId !== localIdRef.current) return;
+      const svc = node.services.find((s) => s.port === port);
+      if (!svc) {
+        addLog('warn', `Порт ${port} не найден на ${node.label}.`);
+        return;
+      }
+      svc.enabled = explicitEnabled !== undefined ? explicitEnabled : !svc.enabled;
+      node.openPorts = node.services.filter((s) => s.enabled).map((s) => s.port);
+      sfx.click();
+      addLog(
+        svc.enabled ? 'ok' : 'warn',
+        `[PORT] ${node.label} ${svc.protocol}/${svc.port} (${svc.name}) → ${svc.enabled ? 'OPEN' : 'CLOSED'}${!svc.enabled && svc.essential ? ' (доход снижен!)' : ''}`
+      );
+      if (!svc.enabled) completeTask('defendedNode', 'Закрыт уязвимый порт');
+      syncNodeConfig(node);
+    },
+    [addLog, completeTask, syncNodeConfig]
+  );
+
   const handleQuickAttackClick = useCallback(
     (nodeId: string) => {
       const n = stateRef.current.nodes[nodeId];
@@ -650,11 +852,28 @@ export default function App() {
         connectNodes: handleConnectNodes,
         disconnectNodes: handleDisconnectNodes,
         toggleBlockAsn: handleToggleBlockAsn,
+        addAclRule: handleAddAclRule,
+        deleteAclRule: handleDeleteAclRule,
+        setAclDefault: handleSetAclDefault,
+        toggleServicePort: handleToggleServicePort,
         addLog,
         clearLogs: () => setLogs([]),
       });
     },
-    [addLog, focusNode, handleAttack, handleConnectNodes, handleDisconnectNodes, handleDefend, handlePlaceNode, handleToggleBlockAsn]
+    [
+      addLog,
+      focusNode,
+      handleAddAclRule,
+      handleAttack,
+      handleConnectNodes,
+      handleDefend,
+      handleDeleteAclRule,
+      handleDisconnectNodes,
+      handlePlaceNode,
+      handleSetAclDefault,
+      handleToggleBlockAsn,
+      handleToggleServicePort,
+    ]
   );
 
   // Global keyboard shortcuts
@@ -692,6 +911,15 @@ export default function App() {
   const allPlayers = Object.values(st.players);
   const selectedNode = selectedNodeId ? st.nodes[selectedNodeId] ?? null : null;
   const selectedOwner = selectedNode ? st.players[selectedNode.ownerId] ?? null : null;
+  const isEnemySelected = Boolean(
+    joined && selectedNode && selectedNode.ownerId !== localPlayerId && selectedNode.ownerId !== 'isp'
+  );
+  const forecast =
+    isEnemySelected && selectedNode
+      ? previewAttackOutcome(st, localPlayerId, selectedNode.id, hoveredAttack ?? 'ddos')
+      : null;
+  const activeAttacks = joined ? getActiveAttackCount(st, localPlayerId) : 0;
+  const maxAttacks = joined ? getMaxConcurrentAttacks(st, localPlayerId) : 1;
 
   const modeBanner = placingType
     ? `Кликните на сетке, чтобы разместить: ${NODE_BLUEPRINTS[placingType].name} ($${NODE_BLUEPRINTS[placingType].cost}) • Esc — отмена`
@@ -715,6 +943,8 @@ export default function App() {
         toolMode={toolMode}
         placingType={placingType}
         cableFromId={cableFromId}
+        previewRoute={forecast && forecast.reachable ? forecast.route : null}
+        previewDefenseIds={forecast ? forecast.defenseHops.map((h) => h.id) : []}
         showMinimap={showMinimap && joined}
         onSelectNode={setSelectedNodeId}
         onNodeMoveEnd={handleNodeMoveEnd}
@@ -804,12 +1034,40 @@ export default function App() {
                 (l) => l.sourceId === selectedNode.id || l.targetId === selectedNode.id
               )}
               allNodes={st.nodes}
-              onClose={() => setSelectedNodeId(null)}
+              forecast={forecast}
+              cooldowns={cooldownsRef.current}
+              activeAttacks={activeAttacks}
+              maxAttacks={maxAttacks}
+              onClose={() => {
+                setHoveredAttack(null);
+                setSelectedNodeId(null);
+              }}
               onAttack={handleAttack}
+              onHoverAttack={setHoveredAttack}
               onDefend={handleDefend}
               onDelete={handleDeleteNode}
               onDisconnectLink={handleDeleteLink}
               onToggleBlockAsn={handleToggleBlockAsn}
+              onAddAclRule={handleAddAclRule}
+              onDeleteAclRule={handleDeleteAclRule}
+              onSetAclDefault={handleSetAclDefault}
+              onToggleServicePort={(nid, port) => handleToggleServicePort(nid, port)}
+            />
+          )}
+
+          {tasksOpen && <TasksWindow tasks={tasks} onClose={() => setTasksOpen(false)} />}
+
+          {latestThreat && Date.now() - latestThreat.timestamp < 12000 && (
+            <ThreatToast
+              threat={latestThreat}
+              isAsnBlocked={Boolean(me && me.blockedAsns.includes(latestThreat.attackerAsn))}
+              onCounterDefend={handleDefend}
+              onBlockAsn={handleToggleBlockAsn}
+              onFocusTarget={(nid) => {
+                setSelectedNodeId(nid);
+                focusNode(nid);
+              }}
+              onDismiss={() => setLatestThreat(null)}
             />
           )}
 
@@ -823,6 +1081,22 @@ export default function App() {
       )}
 
       {!joined && <JoinModal onJoin={handleJoin} />}
+
+      {joined && me?.defeated && (
+        <DefeatModal
+          me={me}
+          onRedeploy={() => {
+            transportRef.current?.send('player_leave', { playerId: me.id });
+            transportRef.current?.disconnect();
+            setJoined(false);
+            setSelectedNodeId(null);
+            setLatestThreat(null);
+            setTasks({ scannedEnemy: false, defendedNode: false, tacticalHit: false });
+            setTasksOpen(true);
+            cooldownsRef.current = {};
+          }}
+        />
+      )}
 
       {iconsModalOpen && <IconStatusModal onClose={() => setIconsModalOpen(false)} />}
     </div>

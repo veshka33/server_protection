@@ -30,6 +30,24 @@ export interface NetworkInterface {
   status: 'up' | 'admin-down' | 'congested';
 }
 
+export type AclProtocol = 'any' | 'tcp' | 'udp' | 'icmp' | 'bgp';
+
+export interface AclRule {
+  id: string;
+  action: 'permit' | 'deny';
+  protocol: AclProtocol;
+  port: number | 'any';
+  source: string; // 'any' | 'AS65012' | '10.12.0.0/24' | '10.12.1.10'
+}
+
+export interface NodeService {
+  port: number;
+  name: string; // SSH, HTTP, HTTPS, PostgreSQL, BGP, DNS...
+  protocol: AclProtocol;
+  enabled: boolean;
+  essential: boolean; // if disabled, hurts node income/function
+}
+
 export interface NetNode {
   id: string;
   ownerId: string; // player id or 'isp'
@@ -50,9 +68,41 @@ export interface NetNode {
   compromised: boolean;
   discoveredBy: string[]; // player IDs who scanned this node
   openPorts: number[];
+  services: NodeService[];
+  aclRules: AclRule[];
+  aclDefaultAction: 'permit' | 'deny';
   interfaces: NetworkInterface[];
   lastHitAt: number;
+  offlineUntil?: number;
   statusText?: string;
+}
+
+export interface AttackForecast {
+  reachable: boolean;
+  route: string[];
+  defenseHops: Array<{ id: string; label: string; type: NodeType }>;
+  isScanned: boolean;
+  isBlockedAsn: boolean;
+  blindPenalty: boolean;
+  estimatedDmgPct: number;
+  dropChancePct: number;
+  recommended: AttackType;
+  hint: string;
+  aclStatus: 'allowed' | 'acl-deny' | 'port-closed';
+  aclReason?: string;
+  targetPort?: number;
+  targetProto?: AclProtocol;
+}
+
+export interface IncomingThreat {
+  id: string;
+  attackerId: string;
+  attackerName: string;
+  attackerAsn: number;
+  targetNodeId: string;
+  targetLabel: string;
+  attackType: AttackType;
+  timestamp: number;
 }
 
 export interface NetLink {
@@ -103,6 +153,9 @@ export interface PlayerAS {
   blockedAsns: number[]; // iptables DROP rules
   zoneCenter: { x: number; y: number };
   zoneRadius: number;
+  defeated?: boolean;
+  defeatedBy?: string;
+  defeatedAt?: number;
 }
 
 export interface LogEntry {
@@ -157,6 +210,7 @@ export interface NetEvent {
     | 'player_stats'
     | 'node_upsert'
     | 'node_move'
+    | 'node_config'
     | 'node_delete'
     | 'link_upsert'
     | 'link_delete'

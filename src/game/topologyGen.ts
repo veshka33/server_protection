@@ -1,4 +1,5 @@
 import { NODE_BLUEPRINTS, PLAYER_RING_RADIUS, PLAYER_RING_SPACING, STARTING_CREDITS } from './constants';
+import { buildDefaultAcl, buildDefaultServices } from './security';
 import { LinkKind, NetLink, NetNode, NodeType, PlayerAS } from './types';
 
 let uidCounter = 1;
@@ -37,6 +38,11 @@ export function createNode(
     compromised: false,
     discoveredBy: [],
     openPorts: [...bp.openPorts],
+    services: buildDefaultServices(bp.openPorts),
+    ...(() => {
+      const def = buildDefaultAcl(type, subnet);
+      return { aclRules: def.rules, aclDefaultAction: def.defaultAction };
+    })(),
     interfaces: bp.ports.map((p) => ({ name: p, connectedLinkId: null, status: 'up' })),
     lastHitAt: 0,
   };

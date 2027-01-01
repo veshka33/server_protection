@@ -1,5 +1,6 @@
 import { ATTACK_SPECS, NODE_BLUEPRINTS } from './constants';
-import { AttackType, DefenseType, GameSnapshot, LogEntry, NetNode, NodeType } from './types';
+import { previewAttackOutcome } from './simulation';
+import { AclProtocol, AclRule, AttackType, DefenseType, GameSnapshot, LogEntry, NetNode, NodeType } from './types';
 
 export interface CliCallbacks {
   getState: () => GameSnapshot;
@@ -13,6 +14,10 @@ export interface CliCallbacks {
   connectNodes: (idA: string, idB: string) => void;
   disconnectNodes: (idA: string, idB: string) => void;
   toggleBlockAsn: (asn: number) => void;
+  addAclRule: (nodeId: string, rule: Omit<AclRule, 'id'>) => void;
+  deleteAclRule: (nodeId: string, index1Based: number) => void;
+  setAclDefault: (nodeId: string, action: 'permit' | 'deny') => void;
+  toggleServicePort: (nodeId: string, port: number, enabled?: boolean) => void;
   addLog: (level: LogEntry['level'], text: string) => void;
   clearLogs: () => void;
 }
@@ -114,6 +119,10 @@ export function executeCliCommand(raw: string, cb: CliCallbacks): void {
     cb.addLog('info', '  connect <nodeA> <nodeB>       — соединить два узла кабелем');
     cb.addLog('info', '  disconnect <nodeA> <nodeB>    — отсоединить кабель между узлами');
     cb.addLog('info', '  patch|scrub|repair|shutdown [node] — защита/ремонт/изоляция узла');
+    cb.addLog('info', '  acl <node> [permit|deny proto port src] — правила Firewall/ACL');
+    cb.addLog('info', '  acl <node> del <#> | default <permit|deny>');
+    cb.addLog('info', '  ports <node> | port <node> <num> <open|close> — управление портами');
+    cb.addLog('info', '  route <target> [ddos|sqli|brute|exploit|hijack] — проверка ACL маршрута');
     cb.addLog('info', '  iptables drop <ASN>           — блокировать/разблокировать трафик от ASN');
     cb.addLog('info', '  goto <node|nick>              — сфокусировать камеру на узле');
     cb.addLog('info', '  clear                         — очистить терминал');
@@ -264,6 +273,107 @@ export function executeCliCommand(raw: string, cb: CliCallbacks): void {
     return;
   }
 
+  if (cmd === 'acl') {
+    const node = args[0] ? findNode(state, args[0], pid) : selectedId ? state.nodes[selectedId] : null;
+    if (!node || node.ownerId !== pid) {
+      cb.addLog('warn', 'Укажите свой узел: acl <node> [permit|deny proto port src]');
+      return;
+    }
+    const sub = (args[1] ?? '').toLowerCase();
+    if (!sub || sub === 'show') {
+      cb.addLog('info', `ACL ${node.label} (default: ${node.aclDefaultAction.toUpperCase()}):`);
+      if (node.aclRules.length === 0) {
+        cb.addLog('info', '  (правил нет — действует политика по умолчанию)');
+      } else {
+        node.aclRules.forEach((r, i) => {
+          cb.addLog('info', `  #${i + 1} ${r.action.toUpperCase().padEnd(6)} ${r.protocol.padEnd(4)} port:${String(r.port).padEnd(5)} src:${r.source}`);
+        });
+      }
+      return;
+    }
+    if (sub === 'del' || sub === 'rm' || sub === 'remove') {
+      const idx = parseInt(args[2] ?? '', 10);
+      if (isNaN(idx) || idx < 1) {
+        cb.addLog('warn', 'Использование: acl <node> del <номер_правила>');
+        return;
+      }
+      cb.deleteAclRule(node.id, idx);
+      return;
+    }
+    if (sub === 'default') {
+      const policy = (args[2] ?? '').toLowerCase();
+      if (policy !== 'permit' && policy !== 'deny') {
+        cb.addLog('warn', 'Использование: acl <node> default <permit|deny>');
+        return;
+      }
+      cb.setAclDefault(node.id, policy);
+      return;
+    }
+    if (sub === 'permit' || sub === 'deny') {
+      const proto = ((args[2] ?? 'any').toLowerCase() as AclProtocol);
+      const validProtos: AclProtocol[] = ['any', 'tcp', 'udp', 'icmp', 'bgp'];
+      const usedProto: AclProtocol = validProtos.includes(proto) ? proto : 'any';
+      const portRaw = (args[3] ?? 'any').toLowerCase();
+      const port: number | 'any' = portRaw === 'any' ? 'any' : parseInt(portRaw, 10);
+      if (port !== 'any' && (isNaN(port) || port < 1 || port > 65535)) {
+        cb.addLog('warn', 'Неверный порт. Пример: acl FW-1 deny tcp 22 any');
+        return;
+      }
+      const source = args[4] ?? 'any';
+      cb.addAclRule(node.id, { action: sub, protocol: usedProto, port, source });
+      return;
+    }
+    cb.addLog('warn', 'Пример: acl FW-1 deny tcp 22 any | acl FW-1 del 1 | acl FW-1 default deny');
+    return;
+  }
+
+  if (cmd === 'ports' || cmd === 'port') {
+    const node = args[0] ? findNode(state, args[0], pid) : selectedId ? state.nodes[selectedId] : null;
+    if (!node || node.ownerId !== pid) {
+      cb.addLog('warn', 'Укажите свой узел: ports <node> или port <node> <port> <open|close>');
+      return;
+    }
+    if (cmd === 'ports' || !args[1]) {
+      cb.addLog('info', `Порты ${node.label}:`);
+      node.services.forEach((s) => {
+        cb.addLog(
+          s.enabled ? 'ok' : 'warn',
+          `  ${s.protocol}/${String(s.port).padEnd(5)} ${s.name.padEnd(11)} ${s.enabled ? '[OPEN]' : '[CLOSED]'} ${s.essential ? '(доходный сервис)' : '(mgmt)'}`
+        );
+      });
+      return;
+    }
+    const portNum = parseInt(args[1], 10);
+    const mode = (args[2] ?? '').toLowerCase();
+    if (isNaN(portNum) || (mode !== 'open' && mode !== 'close' && mode !== 'on' && mode !== 'off')) {
+      cb.addLog('warn', 'Использование: port <node> <num> <open|close>');
+      return;
+    }
+    cb.toggleServicePort(node.id, portNum, mode === 'open' || mode === 'on');
+    return;
+  }
+
+  if (cmd === 'route') {
+    const target = findNode(state, args[0] ?? '', undefined);
+    const atkType = ((args[1] ?? 'ddos').toLowerCase() as AttackType);
+    if (!target || !ATTACK_SPECS[atkType]) {
+      cb.addLog('warn', 'Использование: route <target> [scan|ddos|brute|sqli|exploit|hijack]');
+      return;
+    }
+    const fc = previewAttackOutcome(state, pid, target.id, atkType);
+    if (!fc.reachable) {
+      cb.addLog('warn', fc.hint);
+      return;
+    }
+    const hops = fc.route.map((id) => state.nodes[id]?.label ?? id).join(' → ');
+    cb.addLog('info', `Маршрут (${atkType}): ${hops}`);
+    cb.addLog(
+      fc.aclStatus === 'allowed' ? 'ok' : 'drop',
+      `Вердикт: ${fc.aclStatus.toUpperCase()} | Урон ~${fc.estimatedDmgPct}% | DROP ${fc.dropChancePct}% | ${fc.hint}`
+    );
+    return;
+  }
+
   if (cmd === 'iptables') {
     const asnStr = args.find((a) => /^as?\d+$/i.test(a) || /^\d{4,6}$/.test(a));
     if (!asnStr) {
@@ -313,6 +423,10 @@ export const CLI_AUTOCOMPLETE_COMMANDS = [
   'shutdown',
   'firewall',
   'iptables',
+  'acl',
+  'ports',
+  'port',
+  'route',
   'ping',
   'traceroute',
   'goto',

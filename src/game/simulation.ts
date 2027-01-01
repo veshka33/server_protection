@@ -1,8 +1,10 @@
 import { ATTACK_SPECS, BOT_NAMES, NODE_BLUEPRINTS, PLAYER_COLORS } from './constants';
+import { evaluateRouteSecurity, getServiceHealthFactor } from './security';
 import { sfx } from './sound';
 import { createBackbone, createLink, createNode, generateStarterAS, makeId } from './topologyGen';
 import {
   AttackType,
+  AttackForecast,
   DefenseType,
   GameSnapshot,
   LogEntry,
@@ -80,6 +82,7 @@ export function recomputePlayerStats(state: GameSnapshot, playerId: string): voi
     maxY = -Infinity;
   let count = 0;
 
+  const now = Date.now();
   for (const n of Object.values(state.nodes)) {
     if (n.ownerId !== playerId) continue;
     const bp = NODE_BLUEPRINTS[n.type];
@@ -89,11 +92,18 @@ export function recomputePlayerStats(state: GameSnapshot, playerId: string): voi
     minY = Math.min(minY, n.y);
     maxY = Math.max(maxY, n.y);
 
-    const aliveFactor = n.hp > 0 && !n.isolated ? Math.max(0.15, 1 - n.ddosLoad / 120) : 0;
+    const isOffline = Boolean(n.offlineUntil && n.offlineUntil > now);
+    const serviceFactor = getServiceHealthFactor(n);
+    const aliveFactor =
+      n.hp > 0 && !n.isolated && !isOffline
+        ? (n.ddosLoad >= 60 ? 0.05 : Math.max(0.2, 1 - n.ddosLoad / 100)) * serviceFactor
+        : 0;
     income += bp.incomePerSec * aliveFactor;
-    bw += bp.bandwidthBonus * (n.isolated ? 0.2 : 1);
-    atk += bp.attackBonus * (n.isolated ? 0.2 : 1);
-    def += bp.defenseBonus * (n.firewallActive || n.type !== 'firewall' ? 1 : 0.35) + n.patchLevel * 4;
+    bw += bp.bandwidthBonus * (n.isolated || isOffline ? 0.15 : 1);
+    atk += bp.attackBonus * (n.isolated || isOffline ? 0.15 : 1);
+    def +=
+      bp.defenseBonus * (isOffline ? 0.2 : n.firewallActive || n.type !== 'firewall' ? 1 : 0.35) +
+      n.patchLevel * 4;
   }
 
   player.incomePerSec = Math.round(income);
@@ -189,7 +199,10 @@ function linksSafeSet(links: Record<string, NetLink>, l: NetLink): void {
 }
 
 export function pickPlayerAttackSource(state: GameSnapshot, playerId: string): NetNode | null {
-  const owned = Object.values(state.nodes).filter((n) => n.ownerId === playerId && !n.isolated && n.hp > 0);
+  const now = Date.now();
+  const owned = Object.values(state.nodes).filter(
+    (n) => n.ownerId === playerId && !n.isolated && !(n.offlineUntil && n.offlineUntil > now) && n.hp > 0
+  );
   return (
     owned.find((n) => n.type === 'pc-bot') ??
     owned.find((n) => n.type === 'router') ??
@@ -197,6 +210,169 @@ export function pickPlayerAttackSource(state: GameSnapshot, playerId: string): N
     owned[0] ??
     null
   );
+}
+
+export function getMaxConcurrentAttacks(state: GameSnapshot, playerId: string): number {
+  const now = Date.now();
+  const activeBots = Object.values(state.nodes).filter(
+    (n) =>
+      n.ownerId === playerId &&
+      n.type === 'pc-bot' &&
+      !n.isolated &&
+      !(n.offlineUntil && n.offlineUntil > now) &&
+      n.hp > 0
+  ).length;
+  return Math.min(5, 1 + activeBots);
+}
+
+export function getActiveAttackCount(state: GameSnapshot, playerId: string): number {
+  const activeTargets = new Set<string>();
+  for (const pkt of state.packets) {
+    if (pkt.ownerId !== playerId) continue;
+    if (pkt.type === 'traffic' || pkt.type === 'defense' || pkt.type === 'alert' || pkt.type === 'scan') continue;
+    const dst = pkt.route[pkt.route.length - 1];
+    if (dst) activeTargets.add(`${pkt.type}:${dst}`);
+  }
+  return activeTargets.size;
+}
+
+export function previewAttackOutcome(
+  state: GameSnapshot,
+  attackerId: string,
+  targetNodeId: string,
+  attackType: AttackType
+): AttackForecast {
+  const attacker = state.players[attackerId];
+  const target = state.nodes[targetNodeId];
+  const defender = target ? state.players[target.ownerId] : undefined;
+  const fallback: AttackForecast = {
+    reachable: false,
+    route: [],
+    defenseHops: [],
+    isScanned: false,
+    isBlockedAsn: false,
+    blindPenalty: false,
+    estimatedDmgPct: 0,
+    dropChancePct: 0,
+    recommended: 'scan',
+    hint: 'Нет маршрута к этому узлу (изолирован или нет кабеля).',
+    aclStatus: 'port-closed',
+  };
+  if (!attacker || !target || !defender || target.ownerId === 'isp' || target.ownerId === attackerId) {
+    return fallback;
+  }
+
+  const source = pickPlayerAttackSource(state, attackerId);
+  if (!source) return fallback;
+  const route = findRoute(state.nodes, state.links, source.id, target.id, true);
+  if (!route) return fallback;
+
+  const isScanned = target.discoveredBy.includes(attackerId);
+  const isBlockedAsn = defender.blockedAsns.includes(attacker.asn);
+  const blindPenalty = !isScanned && attackType !== 'scan';
+
+  // Evaluate real ACL rules & open ports on the route
+  const secVerdict = evaluateRouteSecurity(route, state.nodes, attacker, source.ip, defender.id, attackType);
+
+  const defenseHops: Array<{ id: string; label: string; type: NodeType }> = [];
+  let mitigation = 1;
+  let hasLb = false;
+  let hasFw = false;
+
+  for (const hopId of route) {
+    const hop = state.nodes[hopId];
+    if (!hop || hop.ownerId !== defender.id) continue;
+    if (hop.isolated || (hop.offlineUntil && hop.offlineUntil > Date.now())) continue;
+
+    if (hop.type === 'firewall' && hop.firewallActive) {
+      hasFw = true;
+      defenseHops.push({ id: hop.id, label: hop.label, type: hop.type });
+      mitigation *= attackType === 'ddos' ? 0.55 : attackType === 'exploit' ? 0.65 : 0.75;
+    } else if (hop.type === 'load-balancer') {
+      hasLb = true;
+      defenseHops.push({ id: hop.id, label: hop.label, type: hop.type });
+      if (attackType === 'ddos' || attackType === 'sqli') mitigation *= 0.42;
+    } else if (hop.type === 'vpn-gateway') {
+      defenseHops.push({ id: hop.id, label: hop.label, type: hop.type });
+      if (attackType === 'brute' || attackType === 'exploit') mitigation *= 0.52;
+    } else if (hop.type === 'ids-ips' && hop.ddosLoad < 55) {
+      defenseHops.push({ id: hop.id, label: hop.label, type: hop.type });
+      mitigation *= 0.84;
+    }
+  }
+
+  if (isBlockedAsn) mitigation *= 0.25;
+  if (blindPenalty) mitigation *= 0.55;
+
+  if (attackType === 'exploit') {
+    mitigation *= target.patchLevel === 0 ? 1.45 : Math.max(0.28, 1 - target.patchLevel * 0.26);
+  } else if (attackType === 'sqli') {
+    const isSqlTarget = target.type === 'db-server' || target.type === 'web-server' || target.type === 'rack-server';
+    mitigation *= isSqlTarget ? Math.max(0.35, 1.15 - target.patchLevel * 0.22) : 0.45;
+  } else if (attackType === 'brute' && target.shield > 15) {
+    mitigation *= 1.35;
+  }
+
+  const dropChance =
+    attackType === 'scan'
+      ? 0
+      : Math.min(
+          0.78,
+          (defenseHops.length > 0 ? Math.min(0.32, defenseHops.length * 0.14) : 0) +
+            (isBlockedAsn ? 0.35 : 0) +
+            (target.patchLevel >= 3 ? 0.1 : 0)
+        );
+
+  let recommended: AttackType = 'ddos';
+  let hint = 'Сбалансированный удар по каналу и доходу.';
+  if (!isScanned) {
+    recommended = 'scan';
+    hint = 'Сначала сделай nmap! Без разведки урон −45% и можно попасть в Honeypot.';
+  } else if (target.type === 'honeypot') {
+    recommended = 'scan';
+    hint = 'ОПАСНО: это Honeypot-ловушка! Атака снимет у тебя деньги.';
+  } else if (target.patchLevel === 0) {
+    recommended = 'exploit';
+    hint = 'Узел не пропатчен (v0) — 0-Day Exploit нанесёт ×1.45 урона!';
+  } else if (target.shield > target.maxShield * 0.5) {
+    recommended = 'brute';
+    hint = 'Сильный щит (ACL) — сначала сбей его через SSH Brute.';
+  } else if ((target.type === 'db-server' || target.type === 'web-server') && !hasLb) {
+    recommended = 'sqli';
+    hint = 'Нет WAF/LB — SQL Injection эффективно вытянет кредиты!';
+  } else if (hasFw) {
+    recommended = 'ddos';
+    hint = 'Впереди Firewall — DDoS перегрузит канал и отключит доход.';
+  } else {
+    recommended = 'hijack';
+    hint = 'Защита ослаблена — время для BGP Hijack!';
+  }
+
+  if (!secVerdict.allowed) {
+    hint = secVerdict.reason ?? 'Заблокировано ACL/портом.';
+    recommended = attackType === 'scan' ? 'ddos' : 'scan';
+  }
+
+  return {
+    reachable: true,
+    route,
+    defenseHops,
+    isScanned,
+    isBlockedAsn,
+    blindPenalty,
+    estimatedDmgPct: !secVerdict.allowed
+      ? 0
+      : attackType === 'scan'
+      ? 100
+      : Math.round(Math.min(160, mitigation * 100)),
+    dropChancePct: !secVerdict.allowed ? 100 : Math.round(dropChance * 100),
+    recommended,
+    hint,
+    aclStatus: secVerdict.status,
+    aclReason: secVerdict.reason,
+    targetPort: secVerdict.targetPort,
+    targetProto: secVerdict.targetProto,
+  };
 }
 
 export function launchAttackPackets(
@@ -312,6 +488,7 @@ export function applyDefenseAction(
     node.hp = Math.min(node.maxHp, node.hp + Math.round(node.maxHp * 0.5));
     node.shield = Math.min(node.maxShield, node.shield + Math.round(node.maxShield * 0.6));
     node.compromised = false;
+    node.offlineUntil = undefined;
     addFloatingText(state, node.x, node.y, '+REPAIR', '#34d399');
     if (playerId === localPlayerId) addLog('ok', `Восстановление ${node.label}: HP ${Math.round(node.hp)}/${node.maxHp}`);
   } else if (action === 'firewall-boost') {
@@ -475,32 +652,60 @@ export function resolvePacketArrival(
   const spec = ATTACK_SPECS[pkt.type];
   const involvesLocal = attacker.id === localPlayerId || defender.id === localPlayerId;
 
+  // Check real ACL rules & open ports along the route!
+  const sourceNode = state.nodes[pkt.route[0]];
+  const attackerIp = sourceNode?.ip ?? '10.0.0.1';
+  const secVerdict = evaluateRouteSecurity(pkt.route, state.nodes, attacker, attackerIp, defender.id, pkt.type);
+  if (!secVerdict.allowed) {
+    defender.blocks += 1;
+    defender.score += 6;
+    const blkNode = secVerdict.blockedByNode ?? target;
+    addRipple(state, blkNode.x, blkNode.y, '#000080', 36);
+    if (involvesLocal && Math.random() < 0.45) {
+      sfx.block();
+      addLog(
+        'drop',
+        `[${secVerdict.status === 'acl-deny' ? 'ACL DENY' : 'PORT CLOSED'}] ${secVerdict.reason} (${attacker.nickname})`
+      );
+      addFloatingText(state, blkNode.x, blkNode.y, secVerdict.status === 'acl-deny' ? 'ACL DENY' : 'REFUSED', '#000080');
+    }
+    return;
+  }
+
   // Check if attacker ASN is blocked via iptables DROP
   const isBlockedAsn = defender.blockedAsns.includes(attacker.asn);
 
   // Check intermediate defenses along route (firewalls, load balancers, IDS, VPN)
+  const now = Date.now();
   let mitigation = 1;
   let interceptedBy: NetNode | null = null;
   for (const nodeId of pkt.route) {
     const hop = state.nodes[nodeId];
     if (!hop || hop.ownerId !== defender.id) continue;
+    if (hop.isolated || (hop.offlineUntil && hop.offlineUntil > now)) continue;
     if (hop.type === 'firewall' && hop.firewallActive) {
-      mitigation *= pkt.type === 'ddos' ? 0.55 : pkt.type === 'exploit' ? 0.62 : 0.72;
+      mitigation *= pkt.type === 'ddos' ? 0.55 : pkt.type === 'exploit' ? 0.65 : 0.75;
       interceptedBy = hop;
     } else if (hop.type === 'load-balancer' && (pkt.type === 'ddos' || pkt.type === 'sqli')) {
-      mitigation *= 0.5;
+      mitigation *= 0.42;
       interceptedBy = hop;
     } else if (hop.type === 'vpn-gateway' && (pkt.type === 'brute' || pkt.type === 'exploit')) {
-      mitigation *= 0.58;
+      mitigation *= 0.52;
       interceptedBy = hop;
-    } else if (hop.type === 'ids-ips') {
-      mitigation *= 0.85;
+    } else if (hop.type === 'ids-ips' && hop.ddosLoad < 55) {
+      mitigation *= 0.84;
       interceptedBy = hop;
     }
   }
 
   if (isBlockedAsn) {
     mitigation *= 0.25;
+  }
+
+  // Blind attack penalty (reward nmap reconnaissance!)
+  const wasScanned = target.discoveredBy.includes(attacker.id);
+  if (!wasScanned && pkt.type !== 'scan') {
+    mitigation *= 0.55;
   }
 
   // Honeypot trap!
@@ -528,15 +733,18 @@ export function resolvePacketArrival(
     if (attacker.id === localPlayerId) {
       addLog(
         'info',
-        `[NMAP] ${target.label} (${target.ip}) HP:${Math.round(target.hp)}/${target.maxHp} SHD:${Math.round(target.shield)} PATCH:v${target.patchLevel} PORTS:[${target.openPorts.join(',')}]`
+        `[NMAP] ${target.label} (${target.ip}) HP:${Math.round(target.hp)}/${target.maxHp} SHD:${Math.round(target.shield)} PATCH:v${target.patchLevel} PORTS:[${target.openPorts.join(',')}]${target.type === 'honeypot' ? ' ⚠ HONEYPOT!' : ''}`
       );
     }
     return;
   }
 
-  // Patch mitigation for exploit / sqli
-  if (pkt.type === 'exploit' || pkt.type === 'sqli') {
-    mitigation *= Math.max(0.32, 1 - target.patchLevel * 0.22);
+  // Rock-paper-scissors modifiers
+  if (pkt.type === 'exploit') {
+    mitigation *= target.patchLevel === 0 ? 1.45 : Math.max(0.28, 1 - target.patchLevel * 0.26);
+  } else if (pkt.type === 'sqli') {
+    const isSqlTarget = target.type === 'db-server' || target.type === 'web-server' || target.type === 'rack-server';
+    mitigation *= isSqlTarget ? Math.max(0.35, 1.15 - target.patchLevel * 0.22) : 0.45;
   }
 
   // Chance to fully DROP packet if firewall/ACL strong
@@ -555,8 +763,9 @@ export function resolvePacketArrival(
     return;
   }
 
+  const shieldBonus = pkt.type === 'brute' ? 1.6 : 1;
   const scaledDamage = (spec.baseDamage * pkt.power * mitigation) / spec.packetCount;
-  const scaledShield = (spec.shieldDamage * pkt.power * mitigation) / spec.packetCount;
+  const scaledShield = (spec.shieldDamage * pkt.power * mitigation * shieldBonus) / spec.packetCount;
 
   // Apply shield first, then HP
   const shieldAbsorb = Math.min(target.shield, scaledShield + scaledDamage * 0.45);
@@ -584,8 +793,10 @@ export function resolvePacketArrival(
     target.shield = 0;
     target.ddosLoad = 65;
     target.compromised = true;
+    const downMs = pkt.type === 'hijack' ? 30000 : 25000;
+    target.offlineUntil = Date.now() + downMs;
 
-    const msg = `${attacker.nickname} [${spec.cmd.toUpperCase()}] взломал ${defender.nickname}:${target.label} (+$${bounty})`;
+    const msg = `${attacker.nickname} [${spec.cmd.toUpperCase()}] положил ${defender.nickname}:${target.label} на ${Math.round(downMs / 1000)}с (+$${bounty})`;
     addKillFeed(state, msg, spec.color);
     addFloatingText(state, target.x, target.y, `BREACH! +$${bounty}`, '#ef4444');
     addRipple(state, target.x, target.y, '#ef4444', 90);
@@ -593,6 +804,29 @@ export function resolvePacketArrival(
       sfx.breach();
       addLog('attack', `[BREACH] ${msg}`);
     }
+
+    // Check full AS defeat (all critical routers & revenue servers are offline/isolated)
+    const nowCheck = Date.now();
+    const criticalTypes: NodeType[] = ['router', 'web-server', 'db-server', 'rack-server', 'dns-server'];
+    const criticalNodes = Object.values(state.nodes).filter(
+      (n) => n.ownerId === defender.id && criticalTypes.includes(n.type)
+    );
+    const anyOnline = criticalNodes.some(
+      (n) => !n.isolated && !(n.offlineUntil && n.offlineUntil > nowCheck)
+    );
+    if (criticalNodes.length > 0 && !anyOnline && !defender.defeated) {
+      defender.defeated = true;
+      defender.defeatedBy = `${attacker.nickname} (AS${attacker.asn})`;
+      defender.defeatedAt = nowCheck;
+      attacker.credits += 300;
+      attacker.score += 350;
+      const pwnMsg = `💀 ${attacker.nickname} PWNED AS${defender.asn} (${defender.nickname})! (+$300)`;
+      addKillFeed(state, pwnMsg, '#cc0000');
+      if (involvesLocal) {
+        addLog('alert', pwnMsg);
+      }
+    }
+
     recomputePlayerStats(state, defender.id);
     recomputePlayerStats(state, attacker.id);
   }
@@ -612,10 +846,16 @@ export function stepSimulation(
     player.score += (player.incomePerSec * 0.08) * dt;
   }
 
+  const nowMs = Date.now();
   for (const node of Object.values(state.nodes)) {
     if (node.ownerId === 'isp') continue;
+    if (node.offlineUntil && node.offlineUntil <= nowMs) {
+      node.offlineUntil = undefined;
+      node.compromised = false;
+      addFloatingText(state, node.x, node.y, 'REBOOTED', '#008800');
+    }
     node.ddosLoad = Math.max(0, node.ddosLoad - (node.isolated ? 14 : 6) * dt);
-    if (Date.now() - node.lastHitAt > 4000) {
+    if (nowMs - node.lastHitAt > 4000) {
       node.shield = Math.min(node.maxShield, node.shield + 2.2 * dt);
       if (node.hp < node.maxHp && !node.compromised) {
         node.hp = Math.min(node.maxHp, node.hp + 1.2 * dt);

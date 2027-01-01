@@ -17,6 +17,8 @@ interface TopologyCanvasProps {
   toolMode: ToolMode;
   placingType: NodeType | null;
   cableFromId: string | null;
+  previewRoute: string[] | null;
+  previewDefenseIds: string[];
   showMinimap: boolean;
   onSelectNode: (id: string | null) => void;
   onNodeMoveEnd: (nodeId: string, x: number, y: number) => void;
@@ -43,6 +45,8 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
   toolMode,
   placingType,
   cableFromId,
+  previewRoute,
+  previewDefenseIds,
   showMinimap,
   onSelectNode,
   onNodeMoveEnd,
@@ -75,6 +79,8 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
     toolMode,
     placingType,
     cableFromId,
+    previewRoute,
+    previewDefenseIds,
     showMinimap,
   });
   propsRef.current = {
@@ -83,6 +89,8 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
     toolMode,
     placingType,
     cableFromId,
+    previewRoute,
+    previewDefenseIds,
     showMinimap,
   };
 
@@ -350,6 +358,27 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
         }
       }
 
+      // Live route preview when targeting an enemy node or hovering an attack
+      const pr = propsRef.current.previewRoute;
+      if (pr && pr.length >= 2) {
+        ctx.save();
+        ctx.strokeStyle = '#cc0000';
+        ctx.lineWidth = 3.6;
+        ctx.setLineDash([10, 6]);
+        ctx.lineDashOffset = -(Date.now() / 35) % 16;
+        ctx.beginPath();
+        for (let i = 0; i < pr.length - 1; i++) {
+          const a = state.nodes[pr[i]];
+          const b = state.nodes[pr[i + 1]];
+          if (!a || !b) continue;
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+
       // Live cable preview while wiring
       if (propsRef.current.toolMode === 'cable' && propsRef.current.cableFromId) {
         const src = state.nodes[propsRef.current.cableFromId];
@@ -451,9 +480,22 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
         const isCableSrc = n.id === cFrom;
         const isMe = n.ownerId === myId;
         const isIsp = n.ownerId === 'isp';
+        const isPreviewDef = propsRef.current.previewDefenseIds.includes(n.id);
+        const isOffline = Boolean(n.offlineUntil && n.offlineUntil > Date.now());
         const recentlyHit = Date.now() - n.lastHitAt < 450;
 
         ctx.save();
+
+        // Highlight defensive hop along previewed attack route
+        if (isPreviewDef) {
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, Math.max(sz.w, sz.h) * 0.68, 0, Math.PI * 2);
+          ctx.strokeStyle = '#cc5500';
+          ctx.lineWidth = 2.6;
+          ctx.setLineDash([5, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
 
         // Selection / hover / attack halo
         if (isSel || isHover || isCableSrc || recentlyHit) {
@@ -543,7 +585,19 @@ export const TopologyCanvas: React.FC<TopologyCanvasProps> = ({
             ctx.textBaseline = 'middle';
             ctx.fillText('SHUTDOWN', n.x, n.y - sz.h * 0.48 + 5);
           }
-          if (n.compromised) {
+          if (isOffline && n.offlineUntil) {
+            const secsLeft = Math.max(1, Math.ceil((n.offlineUntil - Date.now()) / 1000));
+            ctx.fillStyle = '#800000';
+            ctx.strokeStyle = '#000000';
+            ctx.lineWidth = 1;
+            ctx.fillRect(n.x - 31, n.y - sz.h * 0.48 - 2, 62, 13);
+            ctx.strokeRect(n.x - 31, n.y - sz.h * 0.48 - 2, 62, 13);
+            ctx.fillStyle = '#ffff00';
+            ctx.font = '700 8px "Courier New", monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(`OFFLINE ${secsLeft}s`, n.x, n.y - sz.h * 0.48 + 5);
+          } else if (n.compromised) {
             ctx.fillStyle = '#7f1d1d';
             ctx.strokeStyle = '#ef4444';
             ctx.lineWidth = 1;
